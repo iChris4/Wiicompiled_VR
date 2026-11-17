@@ -22,6 +22,9 @@ final class GameLibrary: @unchecked Sendable {
     private typealias IntFunction = @convention(c) () -> Int32
     private typealias VoidFunction = @convention(c) () -> Void
     private typealias StringFunction = @convention(c) () -> UnsafePointer<CChar>?
+    private typealias PointerFunction = @convention(c) () -> UnsafeMutableRawPointer?
+    private typealias SetBool = @convention(c) (Bool) -> Void
+    private typealias WindowPointer = @convention(c) (Int32, Float, Float) -> Void
 
     private let handle: UnsafeMutableRawPointer
     private let setDirectoriesFunction: SetDirectories
@@ -34,6 +37,10 @@ final class GameLibrary: @unchecked Sendable {
     private let requestQuitFunction: VoidFunction
     private let lastErrorFunction: StringFunction
     private let realArmsFunction: BoolFunction
+    private let displayLayerFunction: PointerFunction
+    private let setWindowVisibleFunction: SetBool
+    private let windowPointerFunction: WindowPointer
+    private let toggleSettingsFunction: VoidFunction
 
     enum LoadError: LocalizedError {
         case missing(String)
@@ -103,6 +110,10 @@ final class GameLibrary: @unchecked Sendable {
         requestQuitFunction = try symbol("mkw_visionos_request_quit", as: VoidFunction.self)
         lastErrorFunction = try symbol("mkw_visionos_last_error", as: StringFunction.self)
         realArmsFunction = try symbol("mkw_visionos_real_arms", as: BoolFunction.self)
+        displayLayerFunction = try symbol("mkw_visionos_display_layer", as: PointerFunction.self)
+        setWindowVisibleFunction = try symbol("mkw_visionos_set_window_visible", as: SetBool.self)
+        windowPointerFunction = try symbol("mkw_visionos_window_pointer", as: WindowPointer.self)
+        toggleSettingsFunction = try symbol("mkw_visionos_toggle_settings", as: VoidFunction.self)
     }
 
     func setDirectories(data: String, resources: String) {
@@ -127,5 +138,12 @@ final class GameLibrary: @unchecked Sendable {
     func requestQuit() { requestQuitFunction() }
     /// [vr] real_arms: whether the immersive space shows the wearer's own arms.
     var realArms: Bool { realArmsFunction() }
+    /// The CAMetalLayer the game presents its flat image to (mkw_visionos_display_layer).
+    var displayLayer: UnsafeMutableRawPointer? { displayLayerFunction() }
+    func setWindowVisible(_ visible: Bool) { setWindowVisibleFunction(visible) }
+    /// A pinch on the game window: phase 0 began, 1 moved, 2 ended, 3 cancelled; (u, v) on the
+    /// displayed image, 0..1 from its top left.
+    func windowPointer(phase: Int32, u: Float, v: Float) { windowPointerFunction(phase, u, v) }
+    func toggleSettings() { toggleSettingsFunction() }
     var lastError: String { lastErrorFunction().map { String(cString: $0) } ?? "" }
 }

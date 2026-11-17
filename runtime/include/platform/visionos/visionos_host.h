@@ -4,12 +4,12 @@
 
 // The bridge between the visionOS SwiftUI app (visionos/) and the game runtime.
 //
-// The runtime is a static library on this platform (WiiCompiledGame.a or
-// RetroRewindGame.a, cmake/PublicProducts.cmake); the app links it with
-// -force_load and drives it through these C functions. main() belongs to
-// SwiftUI: the game runs on a thread of its own, started once the immersive
-// space's CompositorLayer exists, since the OpenXR provider (vr/visionos) needs
-// the layer renderer before the runtime creates its session.
+// The runtime is a framework on this platform (WiiCompiledGame or
+// RetroRewindGame, cmake/PublicProducts.cmake), which the app loads at Play and
+// drives through these C functions. main() belongs to SwiftUI: the game runs on
+// a thread of its own. It starts in the app's game window, which hosts the flat
+// image (mkw_visionos_display_layer); the OpenXR session waits for an immersive
+// space, whose CompositorLayer hands over its layer renderer.
 //
 // Every function is safe to call from the main thread.
 
@@ -41,10 +41,28 @@ void mkw_visionos_spatial_event(uint64_t event_id, int phase, int chirality, boo
                                 float origin_y, float origin_z, float direction_x, float direction_y,
                                 float direction_z, bool has_pose, float pose_x, float pose_y, float pose_z);
 
-// True once the layer renderer was invalidated: the immersive space was
-// dismissed. The runtime then carries on without a headset, invisibly, so the
-// app asks it to quit (mkw_visionos_request_quit).
+// True once the layer renderer was invalidated: an immersive space was
+// dismissed. False while none was ever opened.
 bool mkw_visionos_layer_invalidated(void);
+
+// The CAMetalLayer (as a void*) Aurora presents the flat image to: menus and
+// Flat Screen races. The app's game window hosts it. Its drawable size is the
+// game's, so the window scales it.
+void* mkw_visionos_display_layer(void);
+
+// Whether the game window hosting the display layer is on screen. Aurora only
+// presents to it while it is, since a layer nothing shows would keep its
+// drawables.
+void mkw_visionos_set_window_visible(bool visible);
+
+// A pinch on the game window: `phase` 0 began, 1 moved, 2 ended, 3 cancelled;
+// (u, v) where it is on the displayed image, 0..1 from its top left. It aims
+// the game's Wii Remote pointer there, and the pinch ending presses A, as the
+// headset's look-and-pinch does; it also clicks the settings bar.
+void mkw_visionos_window_pointer(int phase, float u, float v);
+
+// Shows or hides the in-game settings bar (the desktop's F10).
+void mkw_visionos_toggle_settings(void);
 
 // Starts the runtime on the game thread. False when it is already running or
 // the thread could not be created (see mkw_visionos_last_error).

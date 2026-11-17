@@ -3,8 +3,12 @@
 #include "platform/visionos/visionos_host.h"
 
 #include "runtime_config.h"
+#include "vr/openxr_wii_remote.h"
 #include "vr/visionos/xr_visionos.h"
 
+#include <aurora/aurora.h>
+#include <aurora/gfx.h>
+#include <aurora/metal_interop.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -69,6 +73,44 @@ void* GameThreadMain(void*) {
     return nullptr;
 }
 
+// A window pinch as the desktop mouse, for the in-game settings bar (ImGui reads
+// SDL's mouse events for Aurora's window, in its window coordinates, which the
+// displayed snapshot spans). `phase` as mkw_visionos_window_pointer's.
+void PushWindowMouse(int phase, float u, float v) {
+    SDL_Window* window = aurora_get_window();
+    if (window == nullptr || SDL_WasInit(SDL_INIT_EVENTS) == 0) {
+        return;
+    }
+    int width = 0;
+    int height = 0;
+    if (!SDL_GetWindowSize(window, &width, &height) || width <= 0 || height <= 0) {
+        return;
+    }
+    const SDL_WindowID id = SDL_GetWindowID(window);
+    const float x = u * static_cast<float>(width);
+    const float y = v * static_cast<float>(height);
+    SDL_Event motion{};
+    motion.type = SDL_EVENT_MOUSE_MOTION;
+    motion.motion.windowID = id;
+    motion.motion.which = 1; // a mouse, not SDL_TOUCH_MOUSEID
+    motion.motion.x = x;
+    motion.motion.y = y;
+    SDL_PushEvent(&motion);
+    if (phase == 1) {
+        return;
+    }
+    SDL_Event button{};
+    button.type = phase == 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    button.button.windowID = id;
+    button.button.which = 1;
+    button.button.button = SDL_BUTTON_LEFT;
+    button.button.down = phase == 0;
+    button.button.clicks = 1;
+    button.button.x = x;
+    button.button.y = y;
+    SDL_PushEvent(&button);
+}
+
 } // namespace
 
 extern "C" {
@@ -102,6 +144,50 @@ void mkw_visionos_spatial_event(uint64_t event_id, int phase, int chirality, boo
                                 float direction_z, bool has_pose, float pose_x, float pose_y, float pose_z) {
     xr_visionos_spatial_event(event_id, phase, chirality, has_ray, origin_x, origin_y, origin_z, direction_x,
                               direction_y, direction_z, has_pose, pose_x, pose_y, pose_z);
+}
+
+void* mkw_visionos_display_layer(void) {
+    return aurora_visionos_display_layer();
+}
+
+void mkw_visionos_set_window_visible(bool visible) {
+    aurora_set_display_layer_visible(visible);
+}
+
+void mkw_visionos_window_pointer(int phase, float u, float v) {
+    // (u, v) is on the displayed image, which is Aurora's whole snapshot; the game
+    // picture sits letterboxed inside it, as on the headset's virtual screen
+    // (wii_remote::MenuPictureHalfExtents), so the pointer is scaled to the picture.
+    float x = 2.0f * u - 1.0f;
+    float y = 2.0f * v - 1.0f;
+    float picture = 0.0f;
+    float snapshot = 0.0f;
+    if (aurora_get_stereo_screen_aspects(&picture, &snapshot)) {
+        const std::array<float, 2> fit = mkw::vr::wii_remote::FitFraction(picture, snapshot);
+        x /= fit[0];
+        y /= fit[1];
+    }
+    // wii_remote::HostPointer's phases: touching, ended, cancelled.
+    mkw::vr::OpenXRSetHostPointer(phase == 2 ? 1 : (phase == 3 ? 2 : 0), {x, y});
+    PushWindowMouse(phase, u, v);
+}
+
+void mkw_visionos_toggle_settings(void) {
+    SDL_Window* window = aurora_get_window();
+    if (window == nullptr || SDL_WasInit(SDL_INIT_EVENTS) == 0) {
+        return;
+    }
+    // The desktop's F10 (settings_overlay.cpp, IsToggleKey).
+    SDL_Event key{};
+    key.type = SDL_EVENT_KEY_DOWN;
+    key.key.windowID = SDL_GetWindowID(window);
+    key.key.scancode = SDL_SCANCODE_F10;
+    key.key.key = SDLK_F10;
+    key.key.down = true;
+    SDL_PushEvent(&key);
+    key.type = SDL_EVENT_KEY_UP;
+    key.key.down = false;
+    SDL_PushEvent(&key);
 }
 
 bool mkw_visionos_start_game(void) {

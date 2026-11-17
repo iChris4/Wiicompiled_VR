@@ -221,6 +221,11 @@ void MkwVRPolicySetSessionActive(bool active) noexcept {
     ApplyPolicyMutation([&] { g_policy.session_active = active; });
 }
 
+bool MkwVRPolicySessionActive() noexcept {
+    std::lock_guard<std::mutex> lock(g_policy_mutex);
+    return g_policy.session_active;
+}
+
 void MkwVRPolicySetAvailableBindings(uint32_t bindings) noexcept {
     std::lock_guard<std::mutex> lock(g_policy_mutex);
     ApplyPolicyMutation([&] { g_policy.available_bindings = bindings; });

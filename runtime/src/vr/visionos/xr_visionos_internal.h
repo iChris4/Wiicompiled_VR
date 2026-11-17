@@ -30,10 +30,12 @@ namespace mkw::vr::visionos {
 
 inline constexpr uint32_t kViewCount = 2;
 inline constexpr uint32_t kSwapchainImageCount = 3;
-// Apple Vision Pro's per-eye drawable at the compositor's default; the first
-// frame replaces it with what the layer really hands out.
-inline constexpr uint32_t kDefaultEyeWidth = 1920;
-inline constexpr uint32_t kDefaultEyeHeight = 1824;
+// Apple Vision Pro's per-eye drawable, as the device hands it out (visionOS 26);
+// the first frame replaces it with what the layer really gives. The session is
+// now created before any immersive space, so the runtime sizes its swapchains
+// from this.
+inline constexpr uint32_t kDefaultEyeWidth = 1888;
+inline constexpr uint32_t kDefaultEyeHeight = 1792;
 inline constexpr int64_t kDefaultDisplayPeriodNs = 11'111'111; // 90 Hz
 
 // ---------------------------------------------------------------------------
@@ -151,11 +153,16 @@ public:
 
     void SetLayerRenderer(cp_layer_renderer_t renderer);
     cp_layer_renderer_t LayerRenderer() const noexcept;
+    // Invalidated also while no layer renderer was ever set (no space yet).
     LayerState State() const noexcept;
 
     // Starts ARKit (device pose, hands). Idempotent; false when the layer is missing.
     bool StartTracking();
     void StopTracking();
+    // ARKit for the current space: started on its first use, and started anew
+    // for each later space, since an ARKit session's data providers end with
+    // the space they ran in. False when no space is open or ARKit refused.
+    bool EnsureTracking();
 
     // Per-eye geometry as last seen on a drawable, sized so the runtime can
     // create its swapchains before the first frame (peeks at one frame if none
@@ -224,6 +231,10 @@ private:
     ar_hand_anchor_t m_rightHandAt = nullptr;
     std::atomic_bool m_trackingStarted{false};
     std::atomic_bool m_handTrackingAuthorized{false};
+    // Counts the layer renderers set (one per space); tracking remembers the
+    // one it started for.
+    uint64_t m_rendererGeneration = 0;
+    uint64_t m_trackingGeneration = 0;
 };
 
 // ---------------------------------------------------------------------------

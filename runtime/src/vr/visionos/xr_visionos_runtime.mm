@@ -88,13 +88,20 @@ void PushSessionState(Instance& instance, Session& session, XrSessionState state
 // The session state machine, driven by the layer renderer's state (running,
 // paused while the space is hidden, invalidated when it closes) and by the
 // app's own begin/end/exit calls. Called under the instance mutex.
+//
+// The session outlives the immersive space. The game starts in an ordinary
+// window, with no space and so no layer renderer, and the session waits in
+// IDLE; a space opened for an immersive race brings it to READY, and closing
+// that space (the race is over, or the Digital Crown) takes it back to IDLE
+// through STOPPING while the game carries on in the window. Only the app's
+// own exit request ends the session.
 void AdvanceSessionState(Instance& instance) {
     Session* session = instance.session.get();
     if (session == nullptr) {
         return;
     }
     const LayerState layer = Compositor::Get().State();
-    const bool leaving = layer == LayerState::Invalidated || session->exitRequested;
+    const bool leaving = session->exitRequested;
     switch (session->state) {
     case XR_SESSION_STATE_UNKNOWN:
         PushSessionState(instance, *session, XR_SESSION_STATE_IDLE);
@@ -102,7 +109,7 @@ void AdvanceSessionState(Instance& instance) {
     case XR_SESSION_STATE_IDLE:
         if (leaving) {
             PushSessionState(instance, *session, XR_SESSION_STATE_EXITING);
-        } else if (layer == LayerState::Running) {
+        } else if (layer == LayerState::Running && Compositor::Get().EnsureTracking()) {
             PushSessionState(instance, *session, XR_SESSION_STATE_READY);
         }
         break;
@@ -252,7 +259,11 @@ void* xr_visionos_layer_renderer(void) {
     return (__bridge void*)g_layerRenderer;
 }
 
-bool xr_visionos_layer_invalidated(void) { return Compositor::Get().State() == LayerState::Invalidated; }
+bool xr_visionos_layer_invalidated(void) {
+    // Not before the first space: the game then runs in the app's window, which is
+    // no space closing.
+    return Compositor::Get().LayerRenderer() != nullptr && Compositor::Get().State() == LayerState::Invalidated;
+}
 
 namespace mkw::vr::visionos {
 namespace {
@@ -588,13 +599,9 @@ XRAPI_ATTR XrResult XRAPI_CALL xrCreateSession(XrInstance instance, const XrSess
     if (object->session != nullptr) {
         return XR_ERROR_LIMIT_REACHED;
     }
-    if (Compositor::Get().LayerRenderer() == nullptr) {
-        SetLastError("xrCreateSession: no CompositorServices layer renderer; is the immersive space open?");
-        return XR_ERROR_INITIALIZATION_FAILED;
-    }
-    if (!Compositor::Get().StartTracking()) {
-        return XR_ERROR_INITIALIZATION_FAILED;
-    }
+    // No immersive space is needed yet: the game starts in the app's window and
+    // the session waits in IDLE for one. ARKit starts with the first space
+    // (AdvanceSessionState), since it only tracks while a space is open.
     auto created = std::make_unique<Session>();
     created->instance = object;
     created->state = XR_SESSION_STATE_UNKNOWN;
@@ -673,6 +680,11 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEndSession(XrSession session) {
     }
     if (Compositor::Get().FrameActive()) {
         Compositor::Get().EndFrame({}, object->alphaBlend);
+    }
+    // The space closed: its ARKit session ended with it. The next space starts
+    // another (Compositor::EnsureTracking).
+    if (Compositor::Get().State() == LayerState::Invalidated) {
+        Compositor::Get().StopTracking();
     }
     object->running = false;
     object->frameWaited = object->frameBegun = object->frameRealized = false;

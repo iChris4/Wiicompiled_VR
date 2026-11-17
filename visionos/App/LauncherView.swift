@@ -35,8 +35,8 @@ struct LauncherView: View {
 
 private struct PlayView: View {
     @EnvironmentObject private var model: GameModel
-    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
@@ -106,6 +106,11 @@ private struct PlayView: View {
                 .disabled(!model.canStart)
 
                 if model.phase == .running {
+                    // The game window, closed by the player: the game is still running.
+                    Button("Show game") {
+                        openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
+                    }
+                    .buttonStyle(.bordered)
                     Button("Quit game", role: .destructive) {
                         model.requestQuit()
                         Task { await dismissImmersiveSpace() }
@@ -134,10 +139,8 @@ private struct PlayView: View {
             if !model.lastError.isEmpty {
                 Label(model.lastError, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
             }
-        case .opening:
-            Label("Opening the immersive space…", systemImage: "hourglass")
         case .running:
-            Label("The game is running in the immersive space.", systemImage: "visionpro")
+            Label("The game is running in its window.", systemImage: "play.rectangle")
         case .ended(let code):
             Label(code == 0 ? "The game ended. Relaunch the app to play again."
                             : "The game ended with code \(code); see the Logs folder. Relaunch the app to play again.",
@@ -150,21 +153,12 @@ private struct PlayView: View {
 
     private func start() async {
         // The game framework is loaded now, after the Settings tab had its say.
-        guard model.loadGame() else { return }
-        model.markOpening()
-        switch await openImmersiveSpace(id: GameModel.immersiveSpaceID) {
-        case .opened:
-            // Out of the way once the game is on: visionOS only lets the last scene go
-            // after the space has opened, which is now. The game's audio is anchored to
-            // the listener, not this window (GameModel), so it plays on without it.
-            dismissWindow(id: GameModel.launcherWindowID)
-        case .userCancelled:
-            model.openingFailed("The immersive space was not opened.")
-        case .error:
-            model.openingFailed("visionOS could not open the immersive space.")
-        @unknown default:
-            model.openingFailed("visionOS could not open the immersive space.")
-        }
+        guard model.loadGame(), model.startGame() else { return }
+        // The game shows in a window of its own, beside the player's other apps; it opens
+        // an immersive space only for races shown immersively. The launcher steps aside once
+        // that window is there (GameWindowView); the game's audio is anchored to the
+        // listener, not to a window (GameModel).
+        openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
     }
 }
 

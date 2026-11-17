@@ -64,6 +64,12 @@ void OpenXRPublishWiiRemote(uint32_t sdl_joystick_id, const OpenXRWiiRemoteSampl
 void OpenXRWithdrawWiiRemote() noexcept;
 bool OpenXRWiiRemoteRumbleRequested() noexcept;
 
+// Host side: a pinch on the Vision Pro app's window (wii_remote::HostPointer).
+// `phase` 0 touching, 1 ended, 2 cancelled; `position` in KPADStatus.pos terms.
+// Read into the sample (OpenXRReadWiiRemote) while the headset itself supplies
+// no pointer, so it only ever stands in for the headset's.
+void OpenXRSetHostPointer(int phase, std::array<float, 2> position) noexcept;
+
 // The geometry and signal conditioning behind a sample, kept free of OpenXR
 // types so it can be checked headlessly (tests/vr_wii_remote_tests.cpp).
 //
@@ -78,6 +84,51 @@ inline constexpr uint32_t kButtonLeft = 0x0001, kButtonRight = 0x0002, kButtonDo
                           kButtonOne = 0x0200, kButtonB = 0x0400, kButtonA = 0x0800,
                           kButtonMinus = 0x1000, kButtonZ = 0x2000, kButtonC = 0x4000,
                           kButtonHome = 0x8000;
+
+// A pointer from outside the headset: the Vision Pro app's window, where the
+// game is shown flat and a pinch on the picture aims and presses as the
+// headset's look-and-pinch does (runtime/src/vr/visionos/xr_visionos_input.mm).
+// The pointer goes where the pinch is and follows it; the pinch ending presses
+// A for kHostPressNanos, a cancelled one presses nothing. The pointer then
+// stays where it was, as a remote's cursor rests where it was aimed.
+inline constexpr int64_t kHostPressNanos = 120'000'000;
+
+class HostPointer {
+public:
+    enum class Phase { Touching = 0, Ended = 1, Cancelled = 2 };
+
+    // `position` in KPADStatus.pos terms: -1..1 across the game picture, +y down.
+    void Update(Phase phase, std::array<float, 2> position, int64_t now_ns) noexcept {
+        m_valid = true;
+        m_position = position;
+        if (phase == Phase::Ended) {
+            m_press_until_ns = now_ns + kHostPressNanos;
+        } else if (phase == Phase::Cancelled) {
+            m_press_until_ns = 0;
+        }
+    }
+
+    // Writes the pointer, and A while it is pressed, into `pointer` and `hold`.
+    // False before any pinch.
+    bool Apply(bool& pointer_valid, std::array<float, 2>& pointer, uint32_t& hold, int64_t now_ns) const noexcept {
+        if (!m_valid) {
+            return false;
+        }
+        pointer_valid = true;
+        pointer = m_position;
+        if (now_ns < m_press_until_ns) {
+            hold |= kButtonA;
+        }
+        return true;
+    }
+
+    void Reset() noexcept { *this = {}; }
+
+private:
+    bool m_valid = false;
+    std::array<float, 2> m_position{};
+    int64_t m_press_until_ns = 0;
+};
 
 inline constexpr float kStandardGravity = 9.80665f;
 // The remote's ADXL330 saturates a little past +-3 g.

@@ -10,13 +10,18 @@ import SwiftUI
 @MainActor
 final class GameModel: ObservableObject {
     static let launcherWindowID = "launcher"
+    /// The window the game shows its flat image in (GameWindowView). A window group keyed by
+    /// one value: opening it again brings the window that shows that value forward instead of
+    /// making another, since the game's one display layer can only be in one window.
+    static let gameWindowID = "game-window"
+    static let gameWindowValue = "game"
     static let immersiveSpaceID = "game"
 
     enum Phase: Equatable {
         /// Nothing started yet.
         case idle
-        /// The immersive space is being opened; the game starts once its layer exists.
-        case opening
+        /// The game runs, in its window (GameWindowView) and, for immersive races, in the
+        /// immersive space.
         case running
         /// The runtime returned; the process keeps the guest memory it reserved, so a
         /// second run needs a relaunch of the app.
@@ -95,8 +100,7 @@ final class GameModel: ObservableObject {
     }
 
     /// Loads the game framework: its static initialisers read Config.toml now, with whatever
-    /// the Settings page wrote. Before the immersive space opens, so the layer's arrival can
-    /// start the game at once. False with the phase set to failed.
+    /// the Settings page wrote. False with the phase set to failed.
     func loadGame() -> Bool {
         if let message = GameStorage.prepare() {
             phase = .failed(message: message)
@@ -105,7 +109,7 @@ final class GameModel: ObservableObject {
         do {
             let library = try GameLibrary.load(selectedGame.frameworkName)
             library.setDirectories(data: GameStorage.documents.path, resources: GameStorage.resources.path)
-            // Before the immersive space opens, so it opens with the arms already right.
+            // Before any immersive space opens, so it opens with the arms already right.
             realArms = library.realArms
             return true
         } catch {
@@ -168,16 +172,9 @@ final class GameModel: ObservableObject {
         packTask?.cancel()
     }
 
-    func markOpening() {
-        if case .idle = phase { phase = .opening }
-    }
-
-    func openingFailed(_ message: String) {
-        phase = .failed(message: message)
-    }
-
-    /// Called from the CompositorLayer closure once the immersive space has a layer renderer.
-    /// The provider keeps the renderer; the runtime creates its OpenXR session against it.
+    /// Called from the CompositorLayer closure once an immersive space has a layer renderer.
+    /// The provider keeps the renderer, and the runtime's OpenXR session, which waited for a
+    /// space since the game started in its window, runs on it.
     nonisolated func attach(_ layerRenderer: LayerRenderer) {
         // An OS object: the pointer the provider bridges back to cp_layer_renderer_t and retains.
         let pointer = Unmanaged.passUnretained(layerRenderer).toOpaque()
@@ -192,7 +189,6 @@ final class GameModel: ObservableObject {
                     Self.forward(event)
                 }
             }
-            self.startGame()
         }
     }
 
@@ -224,18 +220,23 @@ final class GameModel: ObservableObject {
         GameLibrary.shared?.spatialEvent(id: id, phase: phase, chirality: chirality, ray: ray, pose: pose)
     }
 
-    private func startGame() {
-        guard phase == .opening || phase == .idle, let library = GameLibrary.shared else { return }
+    /// Starts the loaded game (loadGame) on its own thread. It needs no immersive space: it
+    /// shows in the game window, and its OpenXR session waits for a space. False with the
+    /// phase set to failed.
+    @discardableResult
+    func startGame() -> Bool {
+        guard phase == .idle, let library = GameLibrary.shared else { return false }
         if library.startGame() {
             phase = .running
             startWatchdog()
-        } else {
-            phase = .failed(message: library.lastError)
+            return true
         }
+        phase = .failed(message: library.lastError)
+        return false
     }
 
-    /// The game runs on its own thread; the launcher polls the bridge for its end and
-    /// for a dismissed immersive space, after which the runtime would carry on unseen.
+    /// The game runs on its own thread; the app polls the bridge for its end and for the
+    /// settings it follows.
     private func startWatchdog() {
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -252,9 +253,6 @@ final class GameModel: ObservableObject {
             watchdog = nil
             phase = .ended(exitCode: library.exitCode)
             return
-        }
-        if library.layerInvalidated {
-            library.requestQuit()
         }
         let arms = library.realArms
         if arms != realArms {

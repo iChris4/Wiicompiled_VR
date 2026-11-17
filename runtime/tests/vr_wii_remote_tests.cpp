@@ -289,6 +289,52 @@ void TestButtons() {
     CheckNear(stick[0], stick[1], "diagonal keeps its direction");
 }
 
+// The Vision Pro window's pinch (HostPointer): it aims while it lasts and its end
+// presses A for a moment, as the headset's look-and-pinch does.
+void TestHostPointer() {
+    HostPointer pointer;
+    bool valid = false;
+    std::array<float, 2> position{};
+    uint32_t hold = 0;
+    Check(!pointer.Apply(valid, position, hold, 0), "no pointer before the first pinch");
+    Check(!valid && hold == 0, "nothing written before the first pinch");
+
+    const int64_t start = 1'000'000'000;
+    pointer.Update(HostPointer::Phase::Touching, {-0.5f, 0.25f}, start);
+    Check(pointer.Apply(valid, position, hold, start), "a pinch aims");
+    Check(valid, "the pointer is valid while pinching");
+    CheckNear(position[0], -0.5f, "the pointer is where the pinch is (x)");
+    CheckNear(position[1], 0.25f, "the pointer is where the pinch is (y, +down)");
+    Check((hold & kButtonA) == 0, "holding a pinch does not press A");
+
+    pointer.Update(HostPointer::Phase::Touching, {0.5f, -0.75f}, start + 50'000'000);
+    hold = 0;
+    pointer.Apply(valid, position, hold, start + 50'000'000);
+    CheckNear(position[0], 0.5f, "the pointer follows the pinch");
+    Check((hold & kButtonA) == 0, "moving the pinch does not press A");
+
+    const int64_t ended = start + 100'000'000;
+    pointer.Update(HostPointer::Phase::Ended, {0.5f, -0.75f}, ended);
+    hold = 0;
+    pointer.Apply(valid, position, hold, ended + kHostPressNanos - 1);
+    Check((hold & kButtonA) != 0, "the pinch ending presses A");
+    hold = 0;
+    pointer.Apply(valid, position, hold, ended + kHostPressNanos);
+    Check((hold & kButtonA) == 0, "A lets go after the press");
+    Check(valid, "the pointer rests where it was aimed");
+    CheckNear(position[1], -0.75f, "and stays there");
+
+    pointer.Update(HostPointer::Phase::Touching, {0.0f, 0.0f}, ended + 200'000'000);
+    pointer.Update(HostPointer::Phase::Cancelled, {0.0f, 0.0f}, ended + 250'000'000);
+    hold = 0;
+    pointer.Apply(valid, position, hold, ended + 260'000'000);
+    Check((hold & kButtonA) == 0, "a cancelled pinch presses nothing");
+
+    pointer.Reset();
+    valid = false;
+    Check(!pointer.Apply(valid, position, hold, ended + 300'000'000), "Reset forgets the pointer");
+}
+
 } // namespace
 
 int main() {
@@ -300,6 +346,7 @@ int main() {
     TestPointerFilter();
     TestMenuPicture();
     TestButtons();
+    TestHostPointer();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";
         return 1;

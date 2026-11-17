@@ -253,6 +253,9 @@ Compositor::Compositor() = default;
 
 void Compositor::SetLayerRenderer(cp_layer_renderer_t renderer) {
     std::lock_guard lock(m_mutex);
+    if (renderer != m_renderer) {
+        ++m_rendererGeneration;
+    }
     m_renderer = renderer;
     m_viewsSeen = false;
 }
@@ -404,10 +407,28 @@ bool Compositor::StartTracking() {
                                              });
                                      });
     ar_session_run(m_arSession, providers);
+    m_trackingGeneration = m_rendererGeneration;
     m_trackingStarted.store(true);
     Log("ARKit session running (world tracking %s, hand tracking %s)", m_worldTracking ? "on" : "off",
         m_handTracking ? "requested" : "unsupported");
     return true;
+}
+
+bool Compositor::EnsureTracking() {
+    bool current = false;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_renderer == nullptr) {
+            return false;
+        }
+        current = m_trackingStarted.load() && m_trackingGeneration == m_rendererGeneration;
+    }
+    if (current) {
+        return true;
+    }
+    // A later space: the session ARKit ran for the last one ended with it.
+    StopTracking();
+    return StartTracking();
 }
 
 void Compositor::StopTracking() {

@@ -1627,9 +1627,12 @@ void MkwVRFirstPersonUpdate(uint64_t guest_frame_index, uint32_t race_camera_add
     } else {
         g_state.race_camera.Observe(false, 0, g_state.default_first_person);
     }
-    // The player and the Bullet Bill state are only needed for first person.
-    const bool wants_first_person =
-        g_state.enabled && g_state.race_camera.Effective(false) == CameraMode::FirstPerson;
+    // The player and the Bullet Bill state are only needed for first person. It also
+    // needs the headset to be showing the game: otherwise the flat image (the Vision
+    // Pro's window, a desktop mirror) keeps the game's own camera, which would only
+    // have its driver missing. The policy's lock is a leaf, as above.
+    const bool wants_first_person = g_state.enabled && MkwVRPolicySessionActive() &&
+                                    g_state.race_camera.Effective(false) == CameraMode::FirstPerson;
     detail::LocalPlayerKartRead player{};
     player.failed_step = "first person not selected";
     bool bullet = false;

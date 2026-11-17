@@ -202,6 +202,14 @@ typedef enum {
 void aurora_set_stereo_mirror_view(AuroraStereoMirrorView view);
 AuroraStereoMirrorView aurora_get_stereo_mirror_view();
 
+// Apple Vision Pro, which has two displays: the headset's eyes while an immersive space runs the
+// OpenXR session, and otherwise the app's window, which hosts aurora_visionos_display_layer().
+// The host says when the headset is presenting (its session running) and when that window is on
+// screen; the flat image is presented only to a window on screen, and in full (a mono image,
+// whatever the mirror view) while the headset is not presenting. No effect elsewhere.
+void aurora_set_stereo_display_active(bool active);
+void aurora_set_display_layer_visible(bool visible);
+
 // Guest-RAM write tracking. `generation` changes whenever guest RAM covering a host range was
 // written (or returns AURORA_GUEST_WRITE_UNTRACKED); `notify` reports writes aurora made itself.
 #define AURORA_GUEST_WRITE_UNTRACKED UINT64_MAX

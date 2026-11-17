@@ -124,7 +124,10 @@ int main() {
         check(MkwVRPolicyGetSnapshot().content_tag == live.content_tag,
               "without flat_race_intro the countdown changes nothing");
     }
+    check(MkwVRPolicySessionActive(), "the running session reads as active");
     MkwVRPolicySetSessionActive(false);
     check(MkwVRPolicyGetSnapshot().presentation == VRPresentationMode::Desktop, "inactive session uses desktop");
+    // First person (mkw_vr_first_person.cpp) reads this to leave the flat image alone.
+    check(!MkwVRPolicySessionActive(), "a stopped session reads as inactive");
     return failures == 0 ? 0 : 1;
 }

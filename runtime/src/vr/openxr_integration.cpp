@@ -116,6 +116,23 @@ inline constexpr bool kWindowShapedEyesSupported = true;
 inline constexpr bool kWindowShapedEyesSupported = false;
 #endif
 
+// Whether something else shows the game while the session is not running. The Vision Pro's app
+// window does (menus and Flat Screen races are drawn there, and an immersive race falls back to it
+// when its space closes), so a session stop must not stall the game on the pipeline-cache store;
+// elsewhere nothing is displayed then and the store is made on the spot.
+#if defined(MKW_PLATFORM_VISIONOS)
+inline constexpr bool kWindowShowsGameWithoutSession = true;
+#else
+inline constexpr bool kWindowShowsGameWithoutSession = false;
+#endif
+
+// The session's running state, for the presentation policy and for Aurora, which on the Vision Pro
+// presents the flat image to the app's window whenever the headset is not presenting.
+void SetSessionActive(bool active) noexcept {
+    MkwVRPolicySetSessionActive(active);
+    aurora_set_stereo_display_active(active);
+}
+
 struct Quaternion {
     float x = 0.0f;
     float y = 0.0f;
@@ -598,7 +615,7 @@ public:
             ShutdownOrRetainGraphicsObjects();
         }
         running_.store(false, std::memory_order_release);
-        MkwVRPolicySetSessionActive(false);
+        SetSessionActive(false);
         // The converter reads runtime_; the pacing thread has stopped using it.
         diagnostics::SetDisplayTimeConverter({});
         backend_.reset();
@@ -897,7 +914,7 @@ private:
                 return runtime_->PollEvents();
             });
             const bool session_active = runtime_->IsSessionRunning();
-            MkwVRPolicySetSessionActive(session_active);
+            SetSessionActive(session_active);
             const uint64_t session_run_serial = runtime_->SessionRunSerial();
             if (session_run_serial != applied_session_run_serial_) {
                 applied_session_run_serial_ = session_run_serial;
@@ -908,10 +925,16 @@ private:
                 session_was_active_ = session_active;
                 if (!session_active) {
                     ResetTrackingOrigin();
-                    // Nothing is displayed while the session is not running (the system menu,
-                    // the headset taken off), so the stall of a cache store is invisible here.
-                    // Waiting for it is deliberate: the process may be ended next.
-                    aurora_store_pipeline_caches();
+                    if (kWindowShowsGameWithoutSession) {
+                        // The game goes on in the app's window, which a blocking store would
+                        // freeze; the store is only asked for.
+                        aurora_request_pipeline_cache_store();
+                    } else {
+                        // Nothing is displayed while the session is not running (the system menu,
+                        // the headset taken off), so the stall of a cache store is invisible here.
+                        // Waiting for it is deliberate: the process may be ended next.
+                        aurora_store_pipeline_caches();
+                    }
                 }
             }
             if (events == OpenXREventStatus::ExitRequested) {
@@ -1030,7 +1053,7 @@ private:
             OpenXRBackendFrame frame{};
             const OpenXRBeginStatus begin = backend_->BeginFrame(presentation, frame);
             if (begin == OpenXRBeginStatus::SessionNotRunning) {
-                MkwVRPolicySetSessionActive(false);
+                SetSessionActive(false);
                 continue;
             }
             if (begin == OpenXRBeginStatus::ExitRequested) {
@@ -1185,7 +1208,7 @@ private:
         aurora_set_pipeline_cache_idle_store(false);
         aurora_set_stereo_panel_layer(false);
         running_.store(false, std::memory_order_release);
-        MkwVRPolicySetSessionActive(false);
+        SetSessionActive(false);
         if (!stop_.load(std::memory_order_acquire)) {
             // A runtime/backend failure can happen while Aurora is submitting.
             // Ask the producer to reach a safe frame boundary, drain Aurora,
@@ -1202,7 +1225,7 @@ private:
     bool KeepAlive() {
         const OpenXRBeginStatus status = backend_->KeepAliveCycle();
         if (status == OpenXRBeginStatus::SessionNotRunning) {
-            MkwVRPolicySetSessionActive(false);
+            SetSessionActive(false);
             return true;
         }
         if (status == OpenXRBeginStatus::ExitRequested) {
@@ -1223,7 +1246,7 @@ private:
         OpenXRBackendFrame packet{};
         const OpenXRBeginStatus prepared = backend_->PreparePacket(presentation, packet);
         if (prepared == OpenXRBeginStatus::SessionNotRunning) {
-            MkwVRPolicySetSessionActive(false);
+            SetSessionActive(false);
             return true;
         }
         if (prepared == OpenXRBeginStatus::ExitRequested) {
@@ -1320,7 +1343,7 @@ private:
         OpenXRBackendFrame frame{};
         const OpenXRBeginStatus begin = backend_->BeginFrameForPacket(packet, frame);
         if (begin == OpenXRBeginStatus::SessionNotRunning) {
-            MkwVRPolicySetSessionActive(false);
+            SetSessionActive(false);
             return true;
         }
         if (begin == OpenXRBeginStatus::ExitRequested) {

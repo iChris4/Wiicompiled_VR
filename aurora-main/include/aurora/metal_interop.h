@@ -156,6 +156,15 @@ bool aurora_metal_forget_stereo_targets(void* const* ioSurfaces, uint32_t count)
  */
 bool aurora_metal_disable_stereo_bridge();
 
+/**
+ * Apple Vision Pro only: the CAMetalLayer (as a void*) Aurora presents the flat
+ * game image to, created on first use from any thread. SDL runs on its offscreen
+ * video driver there, so no view of SDL's own shows it; the app hosts it in a
+ * window (visionos/App/GameWindowView.swift). Aurora keeps it for the process
+ * and sizes its drawables; the host only places it.
+ */
+void* aurora_visionos_display_layer(void);
+
 #ifdef __cplusplus
 }
 #endif

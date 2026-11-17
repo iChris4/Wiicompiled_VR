@@ -3,6 +3,7 @@
 #include "vr/openxr_wii_remote.h"
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 namespace mkw::vr {
@@ -19,6 +20,24 @@ struct PublishedSample {
 PublishedSample& Published() {
     static PublishedSample published;
     return published;
+}
+
+// The window's pinch (OpenXRSetHostPointer), written on the app's main thread
+// and read on the game's.
+struct HostPointerState {
+    std::mutex mutex;
+    wii_remote::HostPointer pointer;
+};
+
+HostPointerState& Host() {
+    static HostPointerState host;
+    return host;
+}
+
+int64_t NowNanos() noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 
 std::atomic<OpenXRControllerMode> g_mode{OpenXRControllerMode::WiiRemote};
@@ -50,13 +69,34 @@ bool OpenXRIsControllerGamepad(uint32_t sdl_joystick_id) noexcept {
 }
 
 bool OpenXRReadWiiRemote(OpenXRWiiRemoteSample& sample) noexcept {
-    auto& published = wii_remote_bridge::Published();
-    std::lock_guard lock(published.mutex);
-    if (!published.available) {
-        return false;
+    {
+        auto& published = wii_remote_bridge::Published();
+        std::lock_guard lock(published.mutex);
+        if (!published.available) {
+            return false;
+        }
+        sample = published.sample;
     }
-    sample = published.sample;
+    if (!sample.pointer_valid) {
+        // No pointer from the headset (no immersive space open): the window's pinch
+        // aims, at the distance a remote is usually held from a television.
+        auto& host = wii_remote_bridge::Host();
+        std::lock_guard lock(host.mutex);
+        if (host.pointer.Apply(sample.pointer_valid, sample.pointer, sample.hold, wii_remote_bridge::NowNanos())) {
+            sample.horizon = {1.0f, 0.0f};
+            sample.distance_meters = 2.0f;
+        }
+    }
     return true;
+}
+
+void OpenXRSetHostPointer(int phase, std::array<float, 2> position) noexcept {
+    const auto value = phase == 1   ? wii_remote::HostPointer::Phase::Ended
+                       : phase == 2 ? wii_remote::HostPointer::Phase::Cancelled
+                                    : wii_remote::HostPointer::Phase::Touching;
+    auto& host = wii_remote_bridge::Host();
+    std::lock_guard lock(host.mutex);
+    host.pointer.Update(value, position, wii_remote_bridge::NowNanos());
 }
 
 void OpenXRSetWiiRemoteRumble(bool active) noexcept {

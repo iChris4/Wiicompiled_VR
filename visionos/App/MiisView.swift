@@ -442,7 +442,7 @@ struct MiisView: View {
         }
     }
 
-    private var gameBusy: Bool { model.phase == .running || model.phase == .opening }
+    private var gameBusy: Bool { model.phase == .running }
 
     /// Changes are refused while the game runs: it reads the Mii database.
     private func whenGameClosed(_ action: () -> Void) {

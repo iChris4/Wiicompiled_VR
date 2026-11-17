@@ -168,6 +168,10 @@ void MkwVRPolicySetImmersiveRaces(bool enabled) noexcept;
 void MkwVRPolicySetRaceIntroPending(bool pending) noexcept;
 void MkwVRPolicySetRaceIntroOnScreen(bool enabled) noexcept;
 MkwVRPolicySnapshot MkwVRPolicyGetSnapshot() noexcept;
+// Whether the OpenXR session is running, so the headset shows the game. While it
+// is not, a desktop mirror or the Vision Pro's window shows the plain game, with
+// nothing of first person applied to it. The policy's lock is a leaf.
+bool MkwVRPolicySessionActive() noexcept;
 
 // This classifier is deliberately structural rather than heuristic: future
 // hooks report whether the active projection is perspective/orthographic and

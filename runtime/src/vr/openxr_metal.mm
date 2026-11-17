@@ -105,9 +105,8 @@ public:
         if (requirements_queried_ && runtime_ != &runtime) {
             return Fail("Metal graphics requirements were already queried from another OpenXR instance");
         }
-        if (xr_visionos_layer_renderer() == nullptr) {
-            return Fail("no CompositorServices layer renderer: the immersive space has to be open before the game starts");
-        }
+        // No immersive space is needed here: the game starts in the app's window, and the
+        // session waits for a space (xr_visionos_runtime.mm, AdvanceSessionState).
         runtime_ = &runtime;
         {
             std::lock_guard lock(submission_mutex_);

@@ -105,9 +105,10 @@ drops the connection (the script retries).
 - The first time, visionOS refuses the app as coming from an untrusted
   developer: **Settings > General > VPN & Device Management**, tap your Apple
   ID and **Trust**. Then open **WiiCompiled Vision** from the Home View.
-- The launcher shows the disc as found. Press **Play**: the menu appears on a
-  virtual screen in your room; look at a button and pinch, move your hand to
-  adjust the pointer while pinching, let go to press.
+- The launcher shows the disc as found. Press **Play**: the game opens in a
+  window of its own, beside your other apps; look at a button and pinch, move
+  your hand to adjust the pointer while pinching, let go to press. **Settings**
+  under the window shows the game's settings bar.
 - For **Retro Rewind**: pick it in the Play tab, press **Download Retro
   Rewind** (about 2 GB from Retro Rewind's server to the headset), then Play.
 - Online, other players see your Mii: its face and its name. Make yours in the
@@ -116,8 +117,10 @@ drops the connection (the script retries).
   **License Settings > Change Mii**. Both games share these Miis.
 - Races start in first person, seated in the cockpit; the launcher's
   **Settings > Camera** switches to the chase camera.
-- Race with a Bluetooth game controller, or with bare hands (**Settings >
-  Drive with your hands**). Press the Digital Crown to leave the game.
+- Race with a Bluetooth game controller. For now every race plays in the
+  window, where hands are not tracked, so racing needs the controller.
+- The Digital Crown takes you to your other apps and leaves the game running in
+  its window; **Quit game** under the window ends it.
 
 ## Later
 

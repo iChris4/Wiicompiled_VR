@@ -11,6 +11,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include <aurora/render_size_limits.hpp>
@@ -1177,6 +1181,10 @@ void resize_swapchain(uint32_t width, uint32_t height, uint32_t native_width, ui
   auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
   surfaceConfiguration.device = g_device;
   g_surface.Configure(&surfaceConfiguration);
+#if defined(__APPLE__) && TARGET_OS_VISION
+  // Configure set the layer's drawable size and format on this thread (the frame worker).
+  utils::CommitDisplayLayerChanges();
+#endif
   if (!sizeChanged) {
     // Forced reconfigure at an unchanged size (present-mode change or recreated surface). The
     // offscreen targets are not swapchain images, so reallocating them would only stall the frame.

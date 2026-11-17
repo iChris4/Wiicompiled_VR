@@ -122,7 +122,7 @@ struct ProfilesView: View {
 
     /// The saves and the NAND are the game's while it runs.
     private func whenGameClosed(_ action: () -> Void) {
-        if model.phase == .running || model.phase == .opening {
+        if model.phase == .running {
             store.message = ProfileStore.Message(title: "Close the game first", text: "The game uses its saves and its NAND while it runs.")
         } else {
             action()

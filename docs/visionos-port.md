@@ -231,10 +231,24 @@ apply as on the desktop. Haptics are no-ops.
   `Code.pul` differs is shown as a mismatch and not played until the app is
   rebuilt from it.
 - **SDL without a window.** Aurora selects SDL's `offscreen` video driver and
-  renders through a detached `CAMetalLayer` (`aurora-main/lib/dawn/MetalBinding.mm`,
-  `aurora-main/lib/window.cpp`): SDL never touches UIKit, so the game thread
-  need not be the main thread. Aurora's frame worker stays enabled here
-  (`aurora.cpp`), unlike macOS; the headset owns the display.
+  renders the flat image to a `CAMetalLayer` of its own
+  (`aurora-main/lib/dawn/MetalBinding.mm`, `aurora-main/lib/window.cpp`): SDL
+  never touches UIKit, so the game thread need not be the main thread. The app
+  hosts that layer in its game window (`aurora_visionos_display_layer`). Dawn
+  configures it on the frame worker, a thread without a run loop, so Aurora
+  flushes Core Animation's transaction after each configure
+  (`CommitDisplayLayerChanges`); without it the system never learned the
+  layer's drawable size and format and the window stayed black. Aurora's frame
+  worker stays enabled here (`aurora.cpp`), unlike macOS.
+- **Two displays.** The headset owns the display only while the OpenXR session
+  runs (`aurora_set_stereo_display_active`, from the integration's
+  `SetSessionActive`); otherwise Aurora presents the plain mono image to the
+  window, whatever `mirror_view` says, and only while the window is on screen
+  (`aurora_set_display_layer_visible`). Each presentation job carries the
+  answer it was encoded with, so a switch never puts a cleared image in the
+  window. First person (the hidden driver, the character body) applies only
+  while the session runs, so the window keeps the game's own camera
+  (`MkwVRPolicySessionActive`).
 - **Guest memory.** The flat guest space is reserved at 480 GiB
   (`runtime/include/guest_abi/flat_memory.h`); `vm_allocate` replaces
   `mach_vm_allocate`, whose header the SDK refuses; each region is an unlinked
@@ -275,12 +289,33 @@ apply as on the desktop. Haptics are no-ops.
 
 `visionos/App/` is a SwiftUI app: a launcher `WindowGroup` with a Play tab
 (the game picker, disc status, the folder paths, Retro Rewind's pack, Play), a
-Profiles tab when the app carries Retro Rewind, a Miis tab and a Settings tab,
-and an `ImmersiveSpace` whose content
-is a `CompositorLayer` (dedicated layout, `bgra8Unorm_srgb`, `depth32Float`,
-foveation off). The layer's `LayerRenderer` is passed to the provider and the
-game thread starts; the launcher window then closes itself, and the game's
-audio is anchored to the listener rather than to that window so it plays on.
+Profiles tab when the app carries Retro Rewind, a Miis tab and a Settings tab;
+the game's window (`GameWindowView`); and an `ImmersiveSpace` whose content is
+a `CompositorLayer` (dedicated layout, `bgra8Unorm_srgb`, `depth32Float`,
+foveation off), whose `LayerRenderer` goes to the provider.
+
+Play starts the game thread at once and opens the game window, an ordinary
+window in the Shared Space, so the player's other apps stay usable beside it
+and the Digital Crown leaves the game running. The window hosts Aurora's
+display layer, letterboxed at the game's aspect, and keeps 16:9 as it is
+resized (UIKit's uniform resizing). It is a window group keyed by one value, so
+opening it again brings the same window forward: the layer can only be in one
+view, and the view last put in a window takes it. Its ornament holds Settings
+(the settings bar, pushed as the desktop's F10) and Quit game. Once it is on
+screen it closes the launcher, which visionOS would not let go while it was the
+app's last window. With no game behind it (visionOS restores it when the app
+is launched again, or the game ended) the window shows the launcher itself, and
+Play turns it back into the game. The launcher offers Show game for a game
+window the player closed. The game's audio is anchored to the listener rather
+than to a window.
+
+A pinch on the window's picture is the game's Wii Remote, with the headset's
+look-and-pinch semantics: the pointer goes where the pinch lands and follows it,
+and the pinch ending presses A for 120 ms (`mkw_visionos_window_pointer`,
+`wii_remote::HostPointer`, merged into the Wii Remote sample while the headset
+supplies no pointer). It is also pushed as SDL mouse events for the settings
+bar. Hands are not tracked outside an immersive space, so racing in the window
+needs a game controller.
 
 The Settings tab mirrors the Quest launcher's Settings page
 (`android/.../launcher/SettingsPage.kt`) for what the Vision Pro supports:
@@ -288,10 +323,9 @@ camera, headset (render scale, frame interpolation), virtual screen, rendering,
 controls, volume, files and diagnostics. It edits `Config.toml` with
 `visionos/App/TomlConfig.swift`, a port of the Quest's `TomlConfig.kt` that
 follows `RuntimeConfigFile::WriteSetting` line for line, so comments and keys it
-does not know survive. Every change is saved at once and applies at Play. A watchdog polls the bridge: when the runtime returns, the
-launcher says so; when the immersive space is dismissed (the layer is
-invalidated) the app asks the runtime to quit, since it would otherwise carry on
-rendering to an invisible mirror. **A second run needs a relaunch of the app**:
+does not know survive. Every change is saved at once and applies at Play. A
+watchdog polls the bridge: when the runtime returns, the launcher says so.
+**A second run needs a relaunch of the app**:
 the runtime keeps process-wide state (the fixed guest reservation, HLE
 singletons) a second start would trip over.
 
@@ -608,6 +642,11 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   compositor's late reprojection is planar. Writing the game's real depth
   would need Aurora to export its depth buffers through the same IOSurface
   bridge.
+- Immersive races are not shown yet: the session waits for a space the app
+  does not open, so every race plays in the game window. Opening the space for
+  races shown immersively (Immersive, Immersive window), and closing it after,
+  is the next step.
+- The window shows the game's 854x480 image (the SDL window size), scaled.
 - One game run per app launch.
 - No launcher-side disc extraction: the disc is extracted on a computer and
   copied over.

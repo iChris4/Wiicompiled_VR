@@ -39,7 +39,8 @@ extern "C" {
 // runtime creates its session; the layer's state drives the session states.
 void xr_visionos_set_layer_renderer(void* layer_renderer);
 void* xr_visionos_layer_renderer(void);
-// True once the layer was invalidated (the immersive space was dismissed).
+// True once the layer was invalidated (the immersive space was dismissed); false
+// while no space was ever opened.
 bool xr_visionos_layer_invalidated(void);
 
 // Structure type of the swapchain images xrEnumerateSwapchainImages fills, out

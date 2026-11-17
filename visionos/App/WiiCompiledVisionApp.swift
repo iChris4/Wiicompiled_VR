@@ -3,13 +3,14 @@
 import CompositorServices
 import SwiftUI
 
-/// The app: a launcher window (Play and Settings) and the immersive space the game
-/// renders into. The game runtime is a framework the app embeds and loads at Play
-/// (GameLibrary, runtime/cmake/PublicProducts.cmake), driven through GameModel.
+/// The app: a launcher window (Play and Settings), the game's window, where the menus
+/// and Flat Screen races show beside the player's other apps, and the immersive space
+/// races shown immersively render into. The game runtime is a framework the app embeds
+/// and loads at Play (GameLibrary, runtime/cmake/PublicProducts.cmake), driven through
+/// GameModel.
 @main
 struct WiiCompiledVisionApp: App {
     @StateObject private var model = GameModel()
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup(id: GameModel.launcherWindowID) {
@@ -18,6 +19,15 @@ struct WiiCompiledVisionApp: App {
         }
         .windowResizability(.contentMinSize)
         .defaultSize(width: 820, height: 760)
+
+        WindowGroup(id: GameModel.gameWindowID, for: String.self) { _ in
+            GameWindowView()
+                .environmentObject(model)
+        }
+        // Black around the picture rather than glass, and a 16:9 start that a
+        // widescreen game fills; the player can resize it.
+        .windowStyle(.plain)
+        .defaultSize(width: 1280, height: 720)
 
         ImmersiveSpace(id: GameModel.immersiveSpaceID) {
             ImmersiveGame.layer(for: model)

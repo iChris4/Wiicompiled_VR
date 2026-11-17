@@ -646,7 +646,9 @@ nothing, and the log reports how many it has when the mode engages. The F10 bar 
 two toggles, "Hide driver" and "Hide driver and kart", alongside a button that restores every
 first-person default. Both settings touch your own kart
 only, so the other racers are untouched, and the original values are restored when first person
-stops or the race ends. This is the one place the first-person camera modifies the game's state
+stops or the race ends. First person, and with it the hidden driver and the character body, holds
+only while the OpenXR session runs: with the headset idle the flat image (the desktop mirror, the
+Apple Vision Pro's game window) keeps the game's own camera with its driver in place. This is the one place the first-person camera modifies the game's state
 rather than only reading it (the [character body](#character-body) rewrites only matrices it puts
 back before gameplay sees them). In the cockpit seat with `body_ik` on, the character body takes
 over the driver instead, and these two settings apply only to drivers it does not draw (Miis and

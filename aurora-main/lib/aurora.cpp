@@ -112,6 +112,11 @@ struct StereoSinkRegistration {
 std::mutex g_stereoRegistrationMutex;
 StereoProviderRegistration g_stereoProvider;
 std::atomic_bool g_stereoProviderActive{false};
+// Apple Vision Pro (aurora_set_stereo_display_active, aurora_set_display_layer_visible): the
+// headset is presenting, and the app's window hosting the display layer is on screen. Nothing is
+// presented to the layer before the app says it is shown.
+std::atomic_bool g_stereoDisplayActive{false};
+std::atomic_bool g_displayLayerVisible{false};
 #ifdef AURORA_ENABLE_GX
 StereoSinkRegistration g_stereoSink;
 #endif
@@ -1528,6 +1533,10 @@ struct PresentationJob {
   bool duplicated = false;
   // Whole display periods the group slid forward at encode time (late group).
   uint32_t slidPeriods = 0;
+  // headset_owns_display() as the group was encoded: the snapshot was cleared for the headset, or
+  // holds the image the window shows. Presenting decides from the same answer, so a change of
+  // display between the two never puts a cleared image in the window.
+  bool headsetOwnsDisplay = false;
 };
 
 std::array<std::vector<std::shared_ptr<PresentationImage>>, gx::MaxInterpolatedFrames + 1> g_presentationImagePools;
@@ -1563,12 +1572,38 @@ std::shared_ptr<PresentationImage> acquire_presentation_image(size_t slot, uint3
 // (and copying the mirror image the desktop would show) is pure GPU cost there. Presentation snapshots are still
 // encoded: in menus the virtual-screen eyes are built from them. Desktop keeps its window mirror.
 bool headset_owns_display() noexcept {
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_VISION)
-  // The Quest's Android surface and the Vision Pro's offscreen CAMetalLayer are
-  // both images nobody sees while the headset runs.
+#if defined(__ANDROID__)
+  // The Quest's Android surface is an image nobody sees while the headset runs.
   return stereo_frame_provider_active();
+#elif defined(__APPLE__) && TARGET_OS_VISION
+  // The Vision Pro shows the game in the app's window until an immersive space
+  // runs the session (aurora_set_stereo_display_active), and in it again once
+  // that space closes.
+  return stereo_frame_provider_active() && g_stereoDisplayActive.load(std::memory_order_acquire);
 #else
   return false;
+#endif
+}
+
+// The app's window is the display (Apple Vision Pro, headset not presenting): the snapshot is the
+// whole mono image, whatever the mirror view, as if no headset were there.
+bool window_is_display(bool headsetOwnsDisplay) noexcept {
+#if defined(__APPLE__) && TARGET_OS_VISION
+  return !headsetOwnsDisplay;
+#else
+  (void)headsetOwnsDisplay;
+  return false;
+#endif
+}
+
+// Whether a present can reach a screen: on the Vision Pro only while the window
+// hosting the layer is shown, since a layer in no window would never hand back
+// its drawables.
+bool display_layer_visible() noexcept {
+#if defined(__APPLE__) && TARGET_OS_VISION
+  return g_displayLayerVisible.load(std::memory_order_acquire);
+#else
+  return true;
 #endif
 }
 
@@ -1615,7 +1650,7 @@ void report_display_present_wait(std::chrono::nanoseconds wait) noexcept {
 
 bool present_presentation_job(const PresentationJob& job) {
   ZoneScoped;
-  if (headset_owns_display()) {
+  if (job.headsetOwnsDisplay || !display_layer_visible()) {
     return false;
   }
   const auto submissionStarted = PresentClock::now();
@@ -2590,9 +2625,11 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
   // mirroring an eye would strobe between two different images.
   // Nothing presents the snapshot on a headset, so it only needs the clear (see headset_owns_display).
   const bool headsetOnly = headset_owns_display();
+  // A window showing the game takes the mono image, as with no headset at all.
+  const bool mirrorsHeadset = stereo_frame_provider_active() && !window_is_display(headsetOnly);
   const MirrorPlan mirrorPlan =
       headsetOnly ? MirrorPlan::Black
-                  : g_stereoMirrorState.Resolve(gfx::get_stereo_mirror_view(), stereo_frame_provider_active(),
+                  : g_stereoMirrorState.Resolve(gfx::get_stereo_mirror_view(), mirrorsHeadset,
                                                 stereoOutput, immersiveReplay);
   // MetalFX upscaling (macOS) submits the encoder and continues in a new one, which would part the eye replays from
   // the stereo sink's submission below, so it only serves frames no headset takes.
@@ -2650,6 +2687,7 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
           .logicalFrame = ctx.logicalFrame,
           .presentAt = slotPresentDeadline(interpolatedFrame),
           .interpolated = true,
+          .headsetOwnsDisplay = headsetOnly,
       });
       submitEncodedSlot(encoder);
       encoder = g_device.CreateCommandEncoder(&encoderDescriptor);
@@ -2701,6 +2739,7 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
           .presentAt = slotPresentDeadline(interpolatedFrame),
           .interpolated = true,
           .duplicated = true,
+          .headsetOwnsDisplay = headsetOnly,
       });
       submitEncodedSlot(encoder, nullptr, false);
       encoder = g_device.CreateCommandEncoder(&encoderDescriptor);
@@ -2741,7 +2780,8 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
   encode_presentation_snapshot(encoder, ctx.presentSource, *finalImage, true, metalfxEnabled,
                                virtualScreenNeedsMono ? MirrorPlan::Mono : mirrorPlan, host_imgui_data(ctx),
                                duplicatedMetalFXOutput ? &duplicatedMetalFXOutput : nullptr);
-  if (stereoOutput) {
+  // A window showing the game maps the app's pinches onto the picture with the same aspects.
+  if (stereoOutput || window_is_display(headsetOnly)) {
     publish_stereo_screen_aspects(ctx.presentSource, finalImage->texture.size, immersiveReplay);
   }
 
@@ -2780,6 +2820,7 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
       .logicalFrame = ctx.logicalFrame,
       .presentAt = slotPresentDeadline(ctx.interpolatedFrameCount),
       .interpolated = false,
+      .headsetOwnsDisplay = headsetOnly,
   });
   gfx::gpu_timing_end_frame(encoder);
   submitEncodedSlot(encoder, pendingStereoSink ? &*pendingStereoSink : nullptr);
@@ -3607,6 +3648,12 @@ bool aurora_get_stereo_screen_aspects(float* pictureAspect, float* snapshotAspec
   return true;
 }
 void aurora_set_stereo_mirror_view(AuroraStereoMirrorView view) { aurora::gfx::set_stereo_mirror_view(view); }
+void aurora_set_stereo_display_active(bool active) {
+  aurora::g_stereoDisplayActive.store(active, std::memory_order_release);
+}
+void aurora_set_display_layer_visible(bool visible) {
+  aurora::g_displayLayerVisible.store(visible, std::memory_order_release);
+}
 AuroraStereoMirrorView aurora_get_stereo_mirror_view() { return aurora::gfx::get_stereo_mirror_view(); }
 void aurora_set_background_input(bool value) {
   aurora::g_config.allowJoystickBackgroundEvents = value;
