@@ -37,6 +37,10 @@ final class GameModel: ObservableObject {
     /// (upperLimbVisibility). Read from the game once it is loaded, then followed while it
     /// runs, so the settings panel's "Show my real arms" applies live.
     @Published private(set) var realArms = true
+    /// An immersive space is open and the game shows in it; the game window then keeps out
+    /// of the way. Set when the space's layer arrives (attach), cleared when the watchdog sees
+    /// that layer invalidated: the space closed, by the Digital Crown or by the app.
+    @Published private(set) var immersiveOpen = false
     @Published private(set) var lastError = ""
 
     /// The game to play, as the Quest and PC launchers offer it: the unmodded game or Retro
@@ -189,6 +193,7 @@ final class GameModel: ObservableObject {
                     Self.forward(event)
                 }
             }
+            self.immersiveOpen = true
         }
     }
 
@@ -253,6 +258,11 @@ final class GameModel: ObservableObject {
             watchdog = nil
             phase = .ended(exitCode: library.exitCode)
             return
+        }
+        if immersiveOpen && library.layerInvalidated {
+            // The space closed: the provider's session stops, and the game is back in its
+            // window, where it carries on.
+            immersiveOpen = false
         }
         let arms = library.realArms
         if arms != realArms {

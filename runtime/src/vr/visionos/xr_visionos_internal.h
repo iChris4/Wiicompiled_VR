@@ -202,6 +202,10 @@ private:
 
     mutable std::mutex m_mutex;
     cp_layer_renderer_t m_renderer = nullptr;
+    // The renderer the open frame came from, held until that frame ends: the app
+    // sets a new space's renderer from the main thread, which would otherwise
+    // release the old one under a frame the frame thread still submits.
+    cp_layer_renderer_t m_frameRenderer = nullptr;
     cp_frame_t m_frame = nullptr;
     cp_drawable_t m_drawable = nullptr;
     cp_frame_timing_t m_timing = nullptr;

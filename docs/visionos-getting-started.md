@@ -117,10 +117,12 @@ drops the connection (the script retries).
   **License Settings > Change Mii**. Both games share these Miis.
 - Races start in first person, seated in the cockpit; the launcher's
   **Settings > Camera** switches to the chase camera.
-- Race with a Bluetooth game controller. For now every race plays in the
-  window, where hands are not tracked, so racing needs the controller.
-- The Digital Crown takes you to your other apps and leaves the game running in
-  its window; **Quit game** under the window ends it.
+- **Enter immersive** under the window puts the race all around you (or the
+  menus on a screen in your room), where you can drive with your hands. In the
+  window hands are not tracked: race there with a Bluetooth game controller.
+- The Digital Crown leaves the immersive space for the window, and from the
+  window takes you to your other apps with the game still running; **Quit
+  game** under the window ends it.
 
 ## Later
 

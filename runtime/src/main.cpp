@@ -93,6 +93,8 @@
 // from libmain.so with dlsym once the Java side has set up the surface.
 #include <SDL3/SDL_main.h>
 #elif defined(MKW_PLATFORM_VISIONOS)
+#include <dlfcn.h>
+#include <unwind.h>
 // The SwiftUI app owns main(); it starts the runtime on its own thread through
 // mkw_runtime_main (src/platform/visionos/visionos_host.mm). Stdout and stderr
 // go nowhere on a device, so the transcript is mirrored to the unified log.
@@ -734,7 +736,7 @@ std::string FormatHostStackTrace(unsigned framesToSkip) {
         out << ")\n";
     }
     return out.str();
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(MKW_PLATFORM_VISIONOS)
     // No DbgHelp here: _Unwind_Backtrace walks the calling thread (an abort handler included,
     // through the signal frame) and dladdr names what a dynamic symbol table exports. Everything
     // else, the runtime's, Aurora's and the translated functions alike, is named offline from the
@@ -762,8 +764,14 @@ std::string FormatHostStackTrace(unsigned framesToSkip) {
         out << "[runtime] host stack trace unavailable (_Unwind_Backtrace returned " << walk.count << " frames)\n";
         return out.str();
     }
+#if defined(MKW_PLATFORM_VISIONOS)
+    // The game framework is that build's WiiCompiledGame or RetroRewindGame binary.
+    out << "[runtime] host stack trace (most recent call first; name the game framework's frames with "
+           "atos -o <that build's framework binary> -l 0 <module offsets>):\n";
+#else
     out << "[runtime] host stack trace (most recent call first; name the libmain.so frames with "
            "llvm-symbolizer --obj=<that build's libmain.so> <module offsets>):\n";
+#endif
     for (unsigned i = framesToSkip; i < walk.count; ++i) {
         const uintptr_t addr = reinterpret_cast<uintptr_t>(walk.frames[i]);
         Dl_info info{};
@@ -855,7 +863,7 @@ void SetRuntimeExitCodeImpl(int code) {
 namespace {
 
 void DumpHostStackTrace() {
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(_WIN32) || defined(__ANDROID__) || defined(MKW_PLATFORM_VISIONOS)
     static std::atomic_flag s_inProgress = ATOMIC_FLAG_INIT;
     if (s_inProgress.test_and_set()) {
         return;

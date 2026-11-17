@@ -14,6 +14,9 @@
 
 #import <Foundation/Foundation.h>
 
+#include <dlfcn.h>
+#include <mach/mach.h>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -23,12 +26,17 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
+#include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <pthread.h>
 
 // runtime/src/main.cpp on this platform.
 extern "C" int mkw_runtime_main(int argc, char** argv);
+// runtime/include/hle_stubs.h (hle/vi.cpp): the game's presentation sequences so far.
+unsigned long long VI_HLE_PresentedFrameCount() noexcept;
 
 namespace {
 
@@ -70,6 +78,125 @@ void* GameThreadMain(void*) {
         g_running.store(false, std::memory_order_release);
     }
     g_exited.notify_all();
+    return nullptr;
+}
+
+// The stall detector. The headset has no debugger attached, so a game that stops
+// presenting frames (a wait that never ends) would leave nothing to go on: when no
+// frame is presented for kStallSeconds after the first one, every other thread's
+// stack goes to the run log, once per stall. Each thread is suspended only to read
+// its registers and frame-pointer chain; nothing allocates or takes dyld's lock then,
+// since that thread may hold either.
+constexpr int kStallSeconds = 8;
+constexpr size_t kStallMaxFrames = 48;
+
+uintptr_t StripPointer(uint64_t value) {
+    return static_cast<uintptr_t>(value & 0x0000007FFFFFFFFFull);
+}
+
+bool ReadWord(uintptr_t address, uintptr_t& value) {
+    vm_size_t size = 0;
+    return vm_read_overwrite(mach_task_self(), address, sizeof(value), reinterpret_cast<vm_address_t>(&value),
+                             &size) == KERN_SUCCESS &&
+           size == sizeof(value);
+}
+
+std::string DescribeAddress(uintptr_t pc) {
+    std::ostringstream out;
+    out << "0x" << std::hex << pc;
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(pc), &info) != 0 && info.dli_fname != nullptr) {
+        const char* slash = std::strrchr(info.dli_fname, '/');
+        out << " " << (slash != nullptr ? slash + 1 : info.dli_fname) << "+0x"
+            << (pc - reinterpret_cast<uintptr_t>(info.dli_fbase));
+        if (info.dli_sname != nullptr) {
+            out << " " << info.dli_sname << "+0x" << (pc - reinterpret_cast<uintptr_t>(info.dli_saddr));
+        }
+    }
+    return out.str();
+}
+
+void DumpAllThreadStacks(const char* why) {
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+        return;
+    }
+    const thread_act_t self = mach_thread_self();
+    std::ostringstream out;
+    out << "[runtime] " << why << "; every thread's stack, most recent call first (name the game framework's "
+           "frames with atos -o <that build's framework binary> -l 0 <offsets>):\n";
+    std::vector<uintptr_t> frames;
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        const thread_act_t thread = threads[i];
+        if (thread == self) {
+            continue;
+        }
+        char name[64] = "";
+        if (pthread_t handle = pthread_from_mach_thread_np(thread)) {
+            pthread_getname_np(handle, name, sizeof(name));
+        }
+        frames.clear();
+        frames.reserve(kStallMaxFrames + 2);
+        if (thread_suspend(thread) != KERN_SUCCESS) {
+            continue;
+        }
+        arm_thread_state64_t state{};
+        mach_msg_type_number_t stateCount = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(thread, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&state), &stateCount) ==
+            KERN_SUCCESS) {
+            frames.push_back(StripPointer(arm_thread_state64_get_pc(state)));
+            uintptr_t fp = StripPointer(arm_thread_state64_get_fp(state));
+            while (fp != 0 && frames.size() < kStallMaxFrames) {
+                uintptr_t next = 0;
+                uintptr_t ret = 0;
+                if (!ReadWord(fp, next) || !ReadWord(fp + sizeof(uintptr_t), ret) || ret == 0) {
+                    break;
+                }
+                frames.push_back(StripPointer(ret));
+                next = StripPointer(next);
+                if (next <= fp) {
+                    break;
+                }
+                fp = next;
+            }
+        }
+        thread_resume(thread);
+        out << "  thread " << i << " \"" << name << "\"\n";
+        for (size_t f = 0; f < frames.size(); ++f) {
+            out << "    [" << f << "] " << DescribeAddress(frames[f]) << "\n";
+        }
+    }
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    mach_port_deallocate(mach_task_self(), self);
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    const std::string text = out.str();
+    std::fputs(text.c_str(), stderr);
+    std::fflush(stderr);
+}
+
+void* StallWatchdogMain(void*) {
+    pthread_setname_np("WiiCompiled stall watchdog");
+    unsigned long long last = VI_HLE_PresentedFrameCount();
+    int stillSeconds = 0;
+    bool reported = false;
+    while (g_running.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const unsigned long long now = VI_HLE_PresentedFrameCount();
+        if (now != last || now == 0) {
+            // Progress, or still booting before the first frame.
+            last = now;
+            stillSeconds = 0;
+            reported = false;
+            continue;
+        }
+        if (++stillSeconds >= kStallSeconds && !reported) {
+            reported = true;
+            DumpAllThreadStacks("The game presented no frame for 8 s");
+        }
+    }
     return nullptr;
 }
 
@@ -222,6 +349,10 @@ bool mkw_visionos_start_game(void) {
         g_started.store(false, std::memory_order_release);
         SetError(std::string("could not create the game thread: ") + std::strerror(result));
         return false;
+    }
+    pthread_t watchdog;
+    if (pthread_create(&watchdog, nullptr, &StallWatchdogMain, nullptr) == 0) {
+        pthread_detach(watchdog);
     }
     return true;
 }

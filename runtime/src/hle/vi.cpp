@@ -284,6 +284,7 @@ static std::atomic<bool> s_inAdvanceRetrace{false};
 // hasValidXfb/g_auroraFrameActive flags; a retrace-context present fired from them would
 // end the freshly pre-warmed empty frame and show it as a black frame group.
 static std::atomic<bool> s_presentSequenceActive{false};
+static std::atomic<unsigned long long> s_presentedFrames{0};
 
 void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool serviceAurora) {
     // Prevent re-entry - this can happen if OSWakeupThread triggers SelectThread
@@ -428,6 +429,10 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
 }
 
 } // namespace
+
+unsigned long long VI_HLE_PresentedFrameCount() noexcept {
+    return s_presentedFrames.load(std::memory_order_relaxed);
+}
 
 // Force one retrace boundary to pass, whether or not its wall-clock deadline
 // has arrived, so the guest's retrace callbacks (AsyncDisplay's counters and
@@ -645,6 +650,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     struct SequenceGuard {
         ~SequenceGuard() { s_presentSequenceActive.store(false, std::memory_order_release); }
     } sequenceGuard;
+    s_presentedFrames.fetch_add(1, std::memory_order_relaxed);
     Clock::time_point paceDeadline{};
     bool paceThisFrame = false;
     GxPresentRecord record;

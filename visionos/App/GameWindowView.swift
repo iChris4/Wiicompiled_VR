@@ -13,10 +13,18 @@ struct GameWindowView: View {
     @EnvironmentObject private var model: GameModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @State private var opening = false
 
     var body: some View {
         Group {
-            if let library = GameLibrary.shared, model.phase == .running {
+            if model.phase == .running && model.immersiveOpen {
+                // The game is in the immersive space. The window stays, empty and out of the
+                // way, so the app keeps a scene when the space closes (the Digital Crown):
+                // visionOS ends an app with none, and the game comes back here instead.
+                Color.clear
+                    .allowsHitTesting(false)
+            } else if let library = GameLibrary.shared, model.phase == .running {
                 GameLayerView(library: library)
                     .background(.black)
             } else {
@@ -31,20 +39,22 @@ struct GameWindowView: View {
         // The game's picture is 16:9: the window keeps that shape as the player resizes it.
         .background(UniformWindowResizing(aspect: 16.0 / 9.0))
         .ornament(attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
-            if model.phase == .running {
+            if model.phase == .running && !model.immersiveOpen {
                 controls
             }
         }
+        .persistentSystemOverlays(model.immersiveOpen ? .hidden : .automatic)
         .onAppear { updatePresentation() }
         .onDisappear { GameLibrary.shared?.setWindowVisible(false) }
         .onChange(of: scenePhase) { _, _ in updatePresentation() }
         .onChange(of: model.phase) { _, _ in updatePresentation() }
+        .onChange(of: model.immersiveOpen) { _, _ in updatePresentation() }
     }
 
     /// Aurora presents only while this window shows the game and is on screen: a layer nothing
     /// shows would keep its drawables, and the game would wait for them.
     private func updatePresentation() {
-        guard model.phase == .running else {
+        guard model.phase == .running, !model.immersiveOpen else {
             GameLibrary.shared?.setWindowVisible(false)
             return
         }
@@ -55,8 +65,27 @@ struct GameWindowView: View {
         GameLibrary.shared?.setWindowVisible(scenePhase != .background)
     }
 
+    /// Opens the immersive space: the game shows there, the race all around (Immersive,
+    /// Immersive window) and the menus on a virtual screen, as long as the space stays open.
+    private func enterImmersive() async {
+        opening = true
+        defer { opening = false }
+        switch await openImmersiveSpace(id: GameModel.immersiveSpaceID) {
+        case .opened:
+            break // attach() marks it open once its layer arrives
+        default:
+            NSLog("[mkw-visionos] the immersive space did not open")
+        }
+    }
+
     private var controls: some View {
         HStack(spacing: 12) {
+            Button {
+                Task { await enterImmersive() }
+            } label: {
+                Label("Enter immersive", systemImage: "visionpro")
+            }
+            .disabled(opening)
             Button {
                 GameLibrary.shared?.toggleSettings()
             } label: {

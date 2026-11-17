@@ -544,9 +544,17 @@ public:
         if (!end_ok) {
             return Fail("OpenXR could not resubmit the retained frame");
         }
-        if (runtime_->PollEvents() != OpenXREventStatus::Continue || !runtime_->IsSessionRunning() ||
-            runtime_->ShouldExit()) {
-            return Fail("OpenXR session stopped while waiting for stereo rendering");
+        if (runtime_->PollEvents() != OpenXREventStatus::Continue || runtime_->ShouldExit()) {
+            return Fail("OpenXR session ended while waiting for stereo rendering");
+        }
+        if (!runtime_->IsSessionRunning()) {
+            // The session stopped (the immersive space closed: the race is back in the
+            // app's window) and there is no compositor frame to repeat into. The packet
+            // stays this frame's, so the wait for Aurora ends as it always does, through
+            // the cancel or the submission, and FinishFrame releases the images; with
+            // the session stopped, EndRetainedFrame submits nothing.
+            frame_active_ = true;
+            return true;
         }
         if (runtime_->WaitFrame(active_frame_) != OpenXRFrameStatus::Ready || !runtime_->BeginFrame(active_frame_)) {
             return Fail("OpenXR could not start a retained-frame compositor cycle");

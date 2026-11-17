@@ -673,6 +673,7 @@ bool Compositor::WaitFrame(int64_t& predictedDisplayNanos, int64_t& predictedPer
         }
     }
     m_lastPresentationNanos = presentation;
+    m_frameRenderer = renderer;
     m_frame = frame;
     m_timing = timing;
     predictedDisplayNanos = presentation;
@@ -699,10 +700,13 @@ bool Compositor::BeginFrame() {
     std::lock_guard lock(m_mutex);
     m_drawable = drawable;
     if (drawable == nullptr) {
-        // The layer paused between the two calls. The frame is ended without content.
-        cp_frame_end_submission(frame);
+        // The layer paused or went away between the two calls (the Digital Crown closing
+        // the space mid-race). A frame without a drawable is already over: ending its
+        // submission is a CompositorServices assertion, which aborted the game, so it is
+        // only dropped, as Apple's CompositorServices sample does.
         m_frame = nullptr;
         m_timing = nullptr;
+        m_frameRenderer = nullptr;
         return false;
     }
     // The drawable's timing supersedes the prediction made at query time.
@@ -751,15 +755,20 @@ void Compositor::EndFrame(const std::vector<ComposedLayer>& layers, bool alphaBl
     cp_frame_t frame;
     cp_drawable_t drawable;
     cp_frame_timing_t timing;
+    // Keeps the frame's renderer alive until this function has ended its submission.
+    cp_layer_renderer_t frameRenderer;
     {
         std::lock_guard lock(m_mutex);
         frame = m_frame;
         drawable = m_drawable;
         timing = m_timing;
+        frameRenderer = m_frameRenderer;
         m_frame = nullptr;
         m_drawable = nullptr;
         m_timing = nullptr;
+        m_frameRenderer = nullptr;
     }
+    (void)frameRenderer;
     if (frame == nullptr) {
         return;
     }
@@ -770,7 +779,8 @@ void Compositor::EndFrame(const std::vector<ComposedLayer>& layers, bool alphaBl
         cp_frame_start_submission(frame);
         drawable = FirstDrawable(frame);
         if (drawable == nullptr) {
-            cp_frame_end_submission(frame);
+            // No drawable: the layer went away (the space closed). Such a frame is
+            // already over; ending its submission is a CompositorServices assertion.
             return;
         }
         timing = cp_drawable_get_frame_timing(drawable);

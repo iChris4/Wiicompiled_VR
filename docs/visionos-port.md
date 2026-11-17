@@ -240,6 +240,14 @@ apply as on the desktop. Haptics are no-ops.
   (`CommitDisplayLayerChanges`); without it the system never learned the
   layer's drawable size and format and the window stayed black. Aurora's frame
   worker stays enabled here (`aurora.cpp`), unlike macOS.
+- **Crash and stall reports.** A fatal signal's crash log carries the host
+  stack, walked with `_Unwind_Backtrace` and named with `dladdr` as on the
+  Quest (`FormatHostStackTrace`, `main.cpp`); `atos -o` the build's game
+  framework binary names the module offsets. A stall detector
+  (`visionos_host.mm`) watches the presentation count
+  (`VI_HLE_PresentedFrameCount`): when no frame is presented for 8 s after the
+  first, it writes every other thread's stack to the run log once, each thread
+  suspended only while its frame-pointer chain is read.
 - **Two displays.** The headset owns the display only while the OpenXR session
   runs (`aurora_set_stereo_display_active`, from the integration's
   `SetSessionActive`); otherwise Aurora presents the plain mono image to the
@@ -316,6 +324,23 @@ and the pinch ending presses A for 120 ms (`mkw_visionos_window_pointer`,
 supplies no pointer). It is also pushed as SDL mouse events for the settings
 bar. Hands are not tracked outside an immersive space, so racing in the window
 needs a game controller.
+
+**Enter immersive** in the ornament opens the immersive space: a race shows
+there as Immersive or Immersive window, the menus on the virtual screen. The
+game window stays open, empty, without hit testing and with its system
+overlays hidden, so the app keeps a scene when the space closes: visionOS ends
+an app with none. `attach` marks the space open; the watchdog clears that when
+the layer is invalidated (the Digital Crown), and the game goes on in the
+window. The provider's session follows each space: STOPPING and IDLE when it
+closes, READY on the next one's layer renderer, with a new ARKit session for it
+(`Compositor::EnsureTracking`). The compositor holds the renderer a frame came
+from until that frame ends (`m_frameRenderer`), since the app sets the next
+space's renderer from the main thread. A frame whose layer went away has no
+drawable and is only dropped: ending its submission is a CompositorServices
+assertion, which aborted the game when the Crown closed the space mid-race. In
+frame-first pacing (VR interpolation) a session that stops while the pacing
+thread repeats the retained frame ends that frame through the usual cancel or
+submission instead of failing (`OpenXRMetalBackend::RepeatFrame`).
 
 The Settings tab mirrors the Quest launcher's Settings page
 (`android/.../launcher/SettingsPage.kt`) for what the Vision Pro supports:
@@ -642,10 +667,12 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   compositor's late reprojection is planar. Writing the game's real depth
   would need Aurora to export its depth buffers through the same IOSurface
   bridge.
-- Immersive races are not shown yet: the session waits for a space the app
-  does not open, so every race plays in the game window. Opening the space for
-  races shown immersively (Immersive, Immersive window), and closing it after,
+- The immersive space opens only with Enter immersive. Opening it at an
+  immersive race's countdown, and closing it once the game is back in its menus,
   is the next step.
+- One freeze after the Crown closed the space at the start of a race was seen
+  once (frame-first pacing) and not again in 38 later round trips. The stall
+  detector below reports where the threads wait if it recurs.
 - The window shows the game's 854x480 image (the SDL window size), scaled.
 - One game run per app launch.
 - No launcher-side disc extraction: the disc is extracted on a computer and
