@@ -18,6 +18,7 @@ struct PolicyState {
     uint32_t available_bindings = MkwVRBindingNone;
     bool session_active = false;
     bool first_person_engaged = false;
+    uint32_t race_serial = 0;
     // A race begins in its intro, so this is only cleared once one is over.
     bool race_intro_pending = true;
     uint64_t safety_generation = 1;
@@ -221,6 +222,20 @@ void MkwVRPolicySetSessionActive(bool active) noexcept {
     ApplyPolicyMutation([&] { g_policy.session_active = active; });
 }
 
+void MkwVRPolicyNoteRaceEntered() noexcept {
+    std::lock_guard<std::mutex> lock(g_policy_mutex);
+    ++g_policy.race_serial;
+}
+
+bool MkwVRPolicyImmersiveWanted(const MkwVRPolicySnapshot& snapshot) noexcept {
+    // Whatever the headset would show on its virtual screen, the course preview with
+    // [vr] flat_race_intro included, the Vision Pro shows in its window instead.
+    return snapshot.config.enabled && snapshot.config.immersive_races &&
+           snapshot.scene.mode == VRSceneMode::Race && snapshot.scene.local_human &&
+           snapshot.scene.local_player_count >= 1 && snapshot.scene.local_player_count <= 4 &&
+           !(snapshot.config.race_intro_on_screen && snapshot.race_intro_pending);
+}
+
 bool MkwVRPolicySessionActive() noexcept {
     std::lock_guard<std::mutex> lock(g_policy_mutex);
     return g_policy.session_active;
@@ -301,6 +316,7 @@ MkwVRPolicySnapshot MkwVRPolicyGetSnapshot() noexcept {
     snapshot.camera = g_policy.camera;
     snapshot.available_bindings = g_policy.available_bindings;
     snapshot.session_active = g_policy.session_active;
+    snapshot.race_serial = g_policy.race_serial;
     snapshot.race_intro_pending = g_policy.race_intro_pending;
     snapshot.first_person_engaged =
         g_policy.first_person_engaged && snapshot.presentation == VRPresentationMode::ImmersiveRace;

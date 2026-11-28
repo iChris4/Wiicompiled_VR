@@ -16,6 +16,31 @@ enum ImmersiveGame {
     }
 }
 
+/// The immersive space's content on visionOS 26, where it can hold what a view holds: the
+/// Digital Crown's recenter, which seats the player again in the kart, and the actions that
+/// bring the game window back. That window can be closed during an immersive race, and the
+/// space's actions still work then.
+@available(visionOS 26.0, *)
+struct GameSpace: CompositorContent {
+    let model: GameModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+
+    var body: some CompositorContent {
+        ImmersiveGame.layer(for: model)
+            .onWorldRecenter { model.recenter() }
+            .onAppear {
+                model.openGameWindow = { [openWindow] in
+                    openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
+                }
+                model.closeSpace = { [dismissImmersiveSpace] in await dismissImmersiveSpace() }
+            }
+            // Sooner than the watchdog's poll when the Digital Crown closes the space, should
+            // the game window have been closed during the race.
+            .onDisappear { model.spaceClosed() }
+    }
+}
+
 struct GameLayerConfiguration: CompositorLayerConfiguration {
     func makeConfiguration(capabilities: LayerRenderer.Capabilities,
                            configuration: inout LayerRenderer.Configuration) {

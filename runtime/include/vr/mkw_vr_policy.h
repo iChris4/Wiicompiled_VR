@@ -93,6 +93,9 @@ struct MkwVRSceneObservation {
     VRSceneMode mode = VRSceneMode::Unknown;
     uint32_t local_player_count = 0;
     uint64_t guest_frame_index = 0;
+    // A player on this console races (mkw_vr_player.h RaceHasLocalHuman): not the
+    // title screen's demo race nor a replay.
+    bool local_human = false;
 };
 
 struct MkwVRCameraObservation {
@@ -117,6 +120,9 @@ struct MkwVRPolicySnapshot {
     MkwVRCameraObservation camera{};
     uint32_t available_bindings = MkwVRBindingNone;
     bool session_active = false;
+    // Counts RaceScene entries (MkwVRPolicyNoteRaceEntered): a new race, which a
+    // flicker of the scene inside one race does not change.
+    uint32_t race_serial = 0;
     // The race has not left its intro yet (true outside races as well, since
     // the next race starts in its own).
     bool race_intro_pending = true;
@@ -168,6 +174,13 @@ void MkwVRPolicySetImmersiveRaces(bool enabled) noexcept;
 void MkwVRPolicySetRaceIntroPending(bool pending) noexcept;
 void MkwVRPolicySetRaceIntroOnScreen(bool enabled) noexcept;
 MkwVRPolicySnapshot MkwVRPolicyGetSnapshot() noexcept;
+// A race scene began (RaceScene::OnEnter): advances the snapshot's race_serial.
+void MkwVRPolicyNoteRaceEntered() noexcept;
+// Whether the game wants the headset's immersive presentation now, whether or not a
+// session runs: VR on, races not on the flat screen, a race a player on this console
+// takes part in, and past its intro when [vr] flat_race_intro holds that on the
+// screen. The Vision Pro opens its immersive space on it.
+bool MkwVRPolicyImmersiveWanted(const MkwVRPolicySnapshot& snapshot) noexcept;
 // Whether the OpenXR session is running, so the headset shows the game. While it
 // is not, a desktop mirror or the Vision Pro's window shows the plain game, with
 // nothing of first person applied to it. The policy's lock is a leaf.

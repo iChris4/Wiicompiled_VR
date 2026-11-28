@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import GameController
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -13,15 +14,19 @@ struct GameWindowView: View {
     @EnvironmentObject private var model: GameModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
-    @State private var opening = false
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
     var body: some View {
         Group {
             if model.phase == .running && model.immersiveOpen {
-                // The game is in the immersive space. The window stays, empty and out of the
-                // way, so the app keeps a scene when the space closes (the Digital Crown):
-                // visionOS ends an app with none, and the game comes back here instead.
+                // The game is in the immersive space. The window stays, empty and without
+                // its bar and close button until the player looks at them
+                // (WiiCompiledVisionApp): the app needs a scene when the space closes (the
+                // Digital Crown), since visionOS ends an app with none and the game comes
+                // back here instead, and controllers reach the game only through a window
+                // (below). Closed all the same, it is opened again (GameModel.gameWindowLeft).
                 Color.clear
                     .allowsHitTesting(false)
             } else if let library = GameLibrary.shared, model.phase == .running {
@@ -36,6 +41,11 @@ struct GameWindowView: View {
                     .glassBackgroundEffect()
             }
         }
+        // A controller's buttons go to the game through the Game Controller framework, not as
+        // pinches on what the player looks at, as long as the game runs. The immersive space's
+        // layer is no view and cannot ask for that: this window, empty during an immersive
+        // race, does it for the race too (without it only the stick clicks got through).
+        .handlesGameControllerEvents(matching: model.phase == .running ? .gamepad : [])
         // The game's picture is 16:9: the window keeps that shape as the player resizes it.
         .background(UniformWindowResizing(aspect: 16.0 / 9.0))
         .ornament(attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
@@ -43,10 +53,29 @@ struct GameWindowView: View {
                 controls
             }
         }
-        .persistentSystemOverlays(model.immersiveOpen ? .hidden : .automatic)
-        .onAppear { updatePresentation() }
-        .onDisappear { GameLibrary.shared?.setWindowVisible(false) }
-        .onChange(of: scenePhase) { _, _ in updatePresentation() }
+        .onAppear {
+            // The model opens the space for races shown immersively and closes it after
+            // (GameModel.followImmersion); these actions are SwiftUI's, which only a view holds.
+            model.openSpace = { [openImmersiveSpace] in
+                await openImmersiveSpace(id: GameModel.currentImmersiveSpaceID) == .opened
+            }
+            model.closeSpace = { [dismissImmersiveSpace] in await dismissImmersiveSpace() }
+            model.openGameWindow = { [openWindow] in
+                openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
+            }
+            updatePresentation()
+        }
+        .onDisappear {
+            model.gameWindowShown = false
+            GameLibrary.shared?.setWindowVisible(false)
+            model.gameWindowLeft()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            updatePresentation()
+            if phase == .background {
+                model.gameWindowLeft()
+            }
+        }
         .onChange(of: model.phase) { _, _ in updatePresentation() }
         .onChange(of: model.immersiveOpen) { _, _ in updatePresentation() }
     }
@@ -54,6 +83,9 @@ struct GameWindowView: View {
     /// Aurora presents only while this window shows the game and is on screen: a layer nothing
     /// shows would keep its drawables, and the game would wait for them.
     private func updatePresentation() {
+        // A closed window is only sent to the background when it was the app's last one
+        // (it does not disappear), so the scene's phase says whether it is on screen.
+        model.gameWindowShown = scenePhase != .background
         guard model.phase == .running, !model.immersiveOpen else {
             GameLibrary.shared?.setWindowVisible(false)
             return
@@ -63,29 +95,22 @@ struct GameWindowView: View {
         // there.
         dismissWindow(id: GameModel.launcherWindowID)
         GameLibrary.shared?.setWindowVisible(scenePhase != .background)
-    }
-
-    /// Opens the immersive space: the game shows there, the race all around (Immersive,
-    /// Immersive window) and the menus on a virtual screen, as long as the space stays open.
-    private func enterImmersive() async {
-        opening = true
-        defer { opening = false }
-        switch await openImmersiveSpace(id: GameModel.immersiveSpaceID) {
-        case .opened:
-            break // attach() marks it open once its layer arrives
-        default:
-            NSLog("[mkw-visionos] the immersive space did not open")
+        if scenePhase == .active {
+            GameLibrary.shared?.sceneActive()
         }
     }
 
     private var controls: some View {
         HStack(spacing: 12) {
-            Button {
-                Task { await enterImmersive() }
-            } label: {
-                Label("Enter immersive", systemImage: "visionpro")
+            // The race's space, after the player left it with the Digital Crown (or it
+            // could not open): it is not reopened on its own until the next race.
+            if model.immersiveRefused {
+                Button {
+                    model.reenterImmersive()
+                } label: {
+                    Label("Enter immersive", systemImage: "visionpro")
+                }
             }
-            .disabled(opening)
             Button {
                 GameLibrary.shared?.toggleSettings()
             } label: {
@@ -159,6 +184,12 @@ final class GameLayerHostView: UIView {
         super.init(frame: .zero)
         backgroundColor = .black
         isMultipleTouchEnabled = false
+        // visionOS turns a game controller's buttons into pinches on the view the player
+        // looks at. This view is the game's: its controller events go only through the Game
+        // Controller framework, which SDL, and so the game, reads.
+        let controllers = GCEventInteraction()
+        controllers.handledEventTypes = .gamepad
+        addInteraction(controllers)
         if let gameLayer {
             // Aurora sizes the drawables (the game's own resolution); the window only scales
             // them, keeping the game's aspect with black around it.

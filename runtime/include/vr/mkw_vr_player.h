@@ -101,4 +101,38 @@ bool LocalPlayerInBullet(const LocalPlayerKartRead& player) noexcept {
            GuestMemory::TryRead32(state + kStateFlagsOffset, flags) && (flags & kStateInBullet) != 0;
 }
 
+// A player on this console races: the first local screen's racer is a local
+// human (TYPE_REAL_LOCAL), offline or online. False for the title screen's demo
+// race and a replay, whose racers are CPUs and ghosts, so neither takes the
+// Vision Pro's player into an immersive space. Only the race scenario is read,
+// with ReadLocalPlayerKart's addresses: it is set before the race scene enters,
+// when the karts do not exist yet.
+template <typename GuestMemory>
+bool RaceHasLocalHuman() noexcept {
+    const uint32_t kRaceDataInstanceAddress = MKW_GADDR(809BD728);
+    constexpr uint32_t kHudPlayerIdsOffset = 0xB84u;
+    constexpr uint32_t kPlayerCountOffset = 0x24u;
+    constexpr uint32_t kLocalPlayerCountOffset = 0x26u;
+    constexpr uint32_t kPlayerTypeOffset = 0x38u;
+    constexpr uint32_t kPlayerStride = 0xF0u;
+    constexpr uint32_t kMaxPlayers = 12;
+    uint32_t race_data = 0;
+    if (!GuestMemory::TryRead32(kRaceDataInstanceAddress, race_data) || race_data == 0 ||
+        !GuestMemory::Contains(race_data, kHudPlayerIdsOffset + 1u)) {
+        return false;
+    }
+    try {
+        const uint32_t player_count = GuestMemory::Read8(race_data + kPlayerCountOffset);
+        const uint32_t local_count = GuestMemory::Read8(race_data + kLocalPlayerCountOffset);
+        if (player_count == 0 || player_count > kMaxPlayers || local_count == 0) {
+            return false;
+        }
+        const uint32_t player_index = GuestMemory::Read8(race_data + kHudPlayerIdsOffset);
+        return player_index < player_count &&
+               GuestMemory::Read32(race_data + kPlayerTypeOffset + player_index * kPlayerStride) == 0;
+    } catch (const typename GuestMemory::AccessViolation&) {
+        return false;
+    }
+}
+
 } // namespace mkw::vr::detail

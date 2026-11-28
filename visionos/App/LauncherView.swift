@@ -124,6 +124,12 @@ private struct PlayView: View {
         }
         .onAppear {
             model.refreshDisc()
+            // The launcher with a game running: the app came back without its game window
+            // (the Digital Crown closed an immersive race's space, where that window is
+            // closed, and visionOS opened this one). The game is what the player wants.
+            if model.phase == .running && !model.immersiveOpen {
+                openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
+            }
             // `simctl launch ... --autoplay` (or an Xcode scheme argument) presses Play for
             // an unattended run on the simulator, where nothing can pinch the button.
             if CommandLine.arguments.contains("--autoplay"), model.canStart {

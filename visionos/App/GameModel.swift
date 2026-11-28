@@ -16,6 +16,13 @@ final class GameModel: ObservableObject {
     static let gameWindowID = "game-window"
     static let gameWindowValue = "game"
     static let immersiveSpaceID = "game"
+    /// The same space before visionOS 26, which cannot hear the Digital Crown's recenter
+    /// (WiiCompiledVisionApp).
+    static let legacyImmersiveSpaceID = "game-legacy"
+    static var currentImmersiveSpaceID: String {
+        if #available(visionOS 26.0, *) { return immersiveSpaceID }
+        return legacyImmersiveSpaceID
+    }
 
     enum Phase: Equatable {
         /// Nothing started yet.
@@ -37,10 +44,37 @@ final class GameModel: ObservableObject {
     /// (upperLimbVisibility). Read from the game once it is loaded, then followed while it
     /// runs, so the settings panel's "Show my real arms" applies live.
     @Published private(set) var realArms = true
-    /// An immersive space is open and the game shows in it; the game window then keeps out
-    /// of the way. Set when the space's layer arrives (attach), cleared when the watchdog sees
-    /// that layer invalidated: the space closed, by the Digital Crown or by the app.
+    /// An immersive space is open and the game shows in it; the game window stays, empty.
+    /// Set when the space's layer arrives (attach), cleared when the watchdog sees that layer
+    /// invalidated: the space closed, by the Digital Crown or by the app.
     @Published private(set) var immersiveOpen = false
+    /// The game window is on screen, as its view reports it (GameWindowView).
+    var gameWindowShown = false
+    /// The game wants its immersive space but it is closed: the player closed it with the
+    /// Digital Crown during this race, or it could not open. The game window then offers
+    /// Enter immersive.
+    @Published private(set) var immersiveRefused = false
+    /// Opens and closes the immersive space and opens the game window: SwiftUI's environment
+    /// actions, which only a scene's content holds. The game window hands them over when it
+    /// appears (GameWindowView) and, since that window can be closed during an immersive
+    /// race, so does the space when it does (GameSpace): the scene that appeared last is
+    /// the one alive.
+    var openSpace: (() async -> Bool)?
+    var closeSpace: (() async -> Void)?
+    var openGameWindow: (() -> Void)?
+    /// The reopen of a game window closed during an immersive race, while it waits.
+    private var windowReopen: Task<Void, Never>?
+    /// An open or close in flight; the next one waits for it.
+    private var spaceRequest: Task<Void, Never>?
+    /// The app itself is closing the space, so its invalidation is not the player's doing.
+    private var closingSpace = false
+    /// The race whose space the player closed (or that failed to open): not reopened
+    /// until the next race, or until Enter immersive.
+    private var refusedRace: UInt32?
+    /// The headset presented the game at the last poll, and the settle recenter for the
+    /// current space, if one is still due.
+    private var headsetWasPresenting = false
+    private var settleRecenter: Task<Void, Never>?
     @Published private(set) var lastError = ""
 
     /// The game to play, as the Quest and PC launchers offer it: the unmodded game or Retro
@@ -244,7 +278,8 @@ final class GameModel: ObservableObject {
     /// settings it follows.
     private func startWatchdog() {
         watchdog?.invalidate()
-        watchdog = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        // Ten times a second: the immersive space follows the game's races with it.
+        watchdog = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.poll()
             }
@@ -259,15 +294,129 @@ final class GameModel: ObservableObject {
             phase = .ended(exitCode: library.exitCode)
             return
         }
+        let state = library.presentationState()
         if immersiveOpen && library.layerInvalidated {
             // The space closed: the provider's session stops, and the game is back in its
-            // window, where it carries on.
+            // window, where it carries on. Closed by the player during a race (the Digital
+            // Crown), it stays closed for that race.
             immersiveOpen = false
+            if closingSpace {
+                closingSpace = false
+            } else {
+                if state.spaceWanted {
+                    refusedRace = state.raceSerial
+                }
+                spaceClosed()
+            }
         }
+        if let refused = refusedRace, refused != state.raceSerial {
+            refusedRace = nil // a new race
+        }
+        followImmersion(wanted: state.spaceWanted, race: state.raceSerial)
+        if state.headsetPresenting && !headsetWasPresenting {
+            // Each space starts a new ARKit session, whose first poses can still move as
+            // tracking settles: the seat latched from them could leave the player outside
+            // the kart. Once it has settled, the player is seated again where they are.
+            settleRecenter?.cancel()
+            settleRecenter = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { GameLibrary.shared?.recenter() }
+            }
+        } else if !state.headsetPresenting {
+            settleRecenter?.cancel()
+            settleRecenter = nil
+        }
+        headsetWasPresenting = state.headsetPresenting
         let arms = library.realArms
         if arms != realArms {
             realArms = arms
         }
+    }
+
+    /// Opens the immersive space for a race shown immersively and closes it once the race is
+    /// over (vr/immersion_request.h), one request at a time.
+    private func followImmersion(wanted: Bool, race: UInt32) {
+        immersiveRefused = wanted && !immersiveOpen && refusedRace == race
+        guard spaceRequest == nil else { return }
+        if wanted && !immersiveOpen && refusedRace != race, let openSpace {
+            spaceRequest = Task { @MainActor in
+                if await openSpace() {
+                    immersiveOpen = true // attach() says so too, once the layer arrives
+                } else {
+                    // Refused (another app has the player's attention, say): the window
+                    // offers Enter immersive instead of the app trying again and again.
+                    refusedRace = race
+                }
+                spaceRequest = nil
+            }
+        } else if !wanted && immersiveOpen, closeSpace != nil {
+            closingSpace = true
+            spaceRequest = Task { @MainActor in
+                // The window first, should it have been closed during the race: an app whose
+                // last scene closes goes to the background, and the game with it. Without
+                // the window the space stays, where the menus show on the virtual screen,
+                // and the next poll tries again.
+                if await showGameWindow(), let closeSpace {
+                    await closeSpace()
+                    // Closed by the app: its layer's invalidation is no Crown press.
+                    immersiveOpen = false
+                }
+                closingSpace = false
+                spaceRequest = nil
+            }
+        }
+    }
+
+    /// Opens the game window and waits for it to be on screen, for a second at most.
+    private func showGameWindow() async -> Bool {
+        if gameWindowShown { return true }
+        openGameWindow?()
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(20))
+            if gameWindowShown { return true }
+        }
+        return gameWindowShown
+    }
+
+    /// The immersive space closed and not by the app: the Digital Crown. The game goes on
+    /// in its window, asked for at once in case it was closed during the race. If visionOS
+    /// has already sent the app to the background, the window comes back when the player
+    /// opens the app again (visionOS restores it, and the launcher opens it otherwise).
+    func spaceClosed() {
+        // Asked for even if the window is thought to be there: opening it again only
+        // brings it forward.
+        guard phase == .running, !closingSpace else { return }
+        openGameWindow?()
+    }
+
+    /// The Digital Crown's long press in the immersive space: the player is seated again
+    /// where they are now.
+    func recenter() {
+        GameLibrary.shared?.recenter()
+    }
+
+    /// The game window left the screen. During an immersive race that is its close button,
+    /// which visionOS still shows when the player looks at the empty window, pinched or
+    /// pressed with a controller by mistake: the window is opened again at once, or the app
+    /// would have no scene to fall back to when the space closes and visionOS would send it
+    /// to the background, game and all. The whole app leaving (the Digital Crown) takes the
+    /// window to the background too, and back within a tenth of a second; the wait leaves
+    /// that alone.
+    func gameWindowLeft() {
+        guard phase == .running, immersiveOpen, windowReopen == nil else { return }
+        windowReopen = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            if phase == .running, immersiveOpen, !gameWindowShown {
+                NSLog("[mkw-visionos] the game window closed during an immersive race: reopening it")
+                openGameWindow?()
+            }
+            windowReopen = nil
+        }
+    }
+
+    /// Enter immersive: the race's space again, after the player closed it.
+    func reenterImmersive() {
+        refusedRace = nil
     }
 
     func requestQuit() {

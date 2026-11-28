@@ -7,6 +7,7 @@
 #include "ppc_runtime.h"
 #include "runtime_log.h"
 #include "vr/mkw_vr_first_person.h"
+#include "vr/mkw_vr_player.h"
 #include "vr/mkw_vr_policy.h"
 #include <aurora/gfx.h>
 
@@ -121,6 +122,7 @@ void PublishRaceScene(uint64_t frame, uint32_t local_players) noexcept {
     scene.mode = VRSceneMode::Race;
     scene.local_player_count = local_players;
     scene.guest_frame_index = frame;
+    scene.local_human = detail::RaceHasLocalHuman<Memory>();
     MkwVRPolicyPublishScene(scene);
 }
 
@@ -172,6 +174,7 @@ extern "C" void MkwVRObserveTranslatedFunctionEntry(uint32_t address,
             g_instrumentation.guest_frame = frame;
         }
         PublishRaceScene(frame, 0);
+        MkwVRPolicyNoteRaceEntered();
         MkwVRPolicyInvalidateRaceCamera();
         MkwVRFirstPersonReset();
         RT_LOG(RT_TAG_RUNTIME) << "[mkw-vr] entered RaceScene at frame " << frame

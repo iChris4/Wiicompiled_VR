@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vr/immersion_request.h"
 #include "vr/mkw_vr_policy.h"
 
 #include <cstring>
@@ -129,5 +130,62 @@ int main() {
     check(MkwVRPolicyGetSnapshot().presentation == VRPresentationMode::Desktop, "inactive session uses desktop");
     // First person (mkw_vr_first_person.cpp) reads this to leave the flat image alone.
     check(!MkwVRPolicySessionActive(), "a stopped session reads as inactive");
+    // The Vision Pro's immersive space: wanted for a race a local player takes part in,
+    // shown immersively, whether or not a session runs.
+    {
+        MkwVRPolicySnapshot wanted{};
+        wanted.config.enabled = true;
+        wanted.config.immersive_races = true;
+        wanted.scene.mode = VRSceneMode::Race;
+        wanted.scene.local_player_count = 1;
+        wanted.scene.local_human = true;
+        wanted.config.race_intro_on_screen = true;
+        wanted.race_intro_pending = false;
+        check(MkwVRPolicyImmersiveWanted(wanted), "a local player's race wants the space");
+        auto intro = wanted;
+        intro.race_intro_pending = true;
+        check(!MkwVRPolicyImmersiveWanted(intro), "its course preview stays in the window");
+        intro.config.race_intro_on_screen = false;
+        check(MkwVRPolicyImmersiveWanted(intro), "unless flat_race_intro is off");
+        auto demo = wanted;
+        demo.scene.local_human = false;
+        check(!MkwVRPolicyImmersiveWanted(demo), "the demo race does not");
+        auto flat = wanted;
+        flat.config.immersive_races = false;
+        check(!MkwVRPolicyImmersiveWanted(flat), "Flat Screen races stay in the window");
+        auto menus = wanted;
+        menus.scene.mode = VRSceneMode::Other;
+        check(!MkwVRPolicyImmersiveWanted(menus), "menus stay in the window");
+        auto entering = wanted;
+        entering.scene.local_player_count = 0;
+        check(!MkwVRPolicyImmersiveWanted(entering), "a race scene before its screens is not yet one");
+        auto off = wanted;
+        off.config.enabled = false;
+        check(!MkwVRPolicyImmersiveWanted(off), "VR off wants nothing");
+        const uint32_t before = MkwVRPolicyGetSnapshot().race_serial;
+        MkwVRPolicyNoteRaceEntered();
+        check(MkwVRPolicyGetSnapshot().race_serial == before + 1, "each race scene entered is counted");
+    }
+    // Its release: at once when a race is over, after a grace inside a course preview
+    // shown immersively, whose scene restarts once.
+    {
+        using mkw::vr::ImmersionRequest;
+        using mkw::vr::kImmersionReleaseNanos;
+        ImmersionRequest request;
+        check(!request.Update(false, false, 0), "nothing wanted, nothing open");
+        check(request.Update(true, true, 1'000'000), "a race opens the space at once");
+        check(!request.Update(false, false, 1'000'001), "the race over gives the window back at once");
+        const int64_t intro = 2'000'000'000;
+        check(request.Update(true, false, intro), "a course preview shown immersively opens it too");
+        check(request.Update(false, false, intro + 33'000'000), "the preview's scene restart keeps it");
+        check(request.Update(true, false, intro + 50'000'000), "the race back keeps it");
+        check(request.Update(true, true, intro + 2'000'000'000), "the countdown keeps it");
+        check(!request.Update(false, false, intro + 2'000'000'001), "and its race over gives the window back at once");
+        const int64_t left = intro + 4'000'000'000;
+        check(request.Update(true, false, left), "another immersive preview");
+        check(request.Update(false, false, left + kImmersionReleaseNanos - 1'000'000),
+              "left during its preview: held through the grace");
+        check(!request.Update(false, false, left + kImmersionReleaseNanos), "then let go");
+    }
     return failures == 0 ? 0 : 1;
 }

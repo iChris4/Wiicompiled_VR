@@ -117,11 +117,18 @@ drops the connection (the script retries).
   **License Settings > Change Mii**. Both games share these Miis.
 - Races start in first person, seated in the cockpit; the launcher's
   **Settings > Camera** switches to the chase camera.
-- **Enter immersive** under the window puts the race all around you (or the
-  menus on a screen in your room), where you can drive with your hands. In the
-  window hands are not tracked: race there with a Bluetooth game controller.
-- The Digital Crown leaves the immersive space for the window, and from the
-  window takes you to your other apps with the game still running; **Quit
+- A race in the Immersive or Immersive window view takes you into it on its
+  own once the course preview is over, where you can drive with your hands,
+  and the game is back in its window as soon as the race is over. A Flat
+  Screen race plays in the window, where hands are not tracked: race it with a
+  Bluetooth game controller, which works in the window as well.
+- Holding the Digital Crown in a race seats you again in the kart.
+- During a race in the immersive space, the game's window stays where you left
+  it, empty. Its bar and close button show only while you look at it; closed
+  by mistake, it comes back on its own. The Digital Crown leaves the space
+  during a race: the race goes on in the window, **Enter immersive** under the
+  window takes you back in, and the next race does on its own. From the window
+  the Crown takes you to your other apps with the game still running. **Quit
   game** under the window ends it.
 
 ## Later

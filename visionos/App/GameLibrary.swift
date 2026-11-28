@@ -25,6 +25,7 @@ final class GameLibrary: @unchecked Sendable {
     private typealias PointerFunction = @convention(c) () -> UnsafeMutableRawPointer?
     private typealias SetBool = @convention(c) (Bool) -> Void
     private typealias WindowPointer = @convention(c) (Int32, Float, Float) -> Void
+    private typealias PresentationState = @convention(c) (UnsafeMutablePointer<UInt32>?) -> UInt32
 
     private let handle: UnsafeMutableRawPointer
     private let setDirectoriesFunction: SetDirectories
@@ -39,8 +40,11 @@ final class GameLibrary: @unchecked Sendable {
     private let realArmsFunction: BoolFunction
     private let displayLayerFunction: PointerFunction
     private let setWindowVisibleFunction: SetBool
+    private let sceneActiveFunction: VoidFunction
     private let windowPointerFunction: WindowPointer
     private let toggleSettingsFunction: VoidFunction
+    private let presentationStateFunction: PresentationState
+    private let recenterFunction: VoidFunction
 
     enum LoadError: LocalizedError {
         case missing(String)
@@ -112,8 +116,11 @@ final class GameLibrary: @unchecked Sendable {
         realArmsFunction = try symbol("mkw_visionos_real_arms", as: BoolFunction.self)
         displayLayerFunction = try symbol("mkw_visionos_display_layer", as: PointerFunction.self)
         setWindowVisibleFunction = try symbol("mkw_visionos_set_window_visible", as: SetBool.self)
+        sceneActiveFunction = try symbol("mkw_visionos_scene_active", as: VoidFunction.self)
         windowPointerFunction = try symbol("mkw_visionos_window_pointer", as: WindowPointer.self)
         toggleSettingsFunction = try symbol("mkw_visionos_toggle_settings", as: VoidFunction.self)
+        presentationStateFunction = try symbol("mkw_visionos_presentation_state", as: PresentationState.self)
+        recenterFunction = try symbol("mkw_visionos_recenter", as: VoidFunction.self)
     }
 
     func setDirectories(data: String, resources: String) {
@@ -141,9 +148,21 @@ final class GameLibrary: @unchecked Sendable {
     /// The CAMetalLayer the game presents its flat image to (mkw_visionos_display_layer).
     var displayLayer: UnsafeMutableRawPointer? { displayLayerFunction() }
     func setWindowVisible(_ visible: Bool) { setWindowVisibleFunction(visible) }
+    /// A scene of the app is active in front of the player (mkw_visionos_scene_active): the
+    /// game's frames resume if SDL still held them as backgrounded.
+    func sceneActive() { sceneActiveFunction() }
     /// A pinch on the game window: phase 0 began, 1 moved, 2 ended, 3 cancelled; (u, v) on the
     /// displayed image, 0..1 from its top left.
     func windowPointer(phase: Int32, u: Float, v: Float) { windowPointerFunction(phase, u, v) }
     func toggleSettings() { toggleSettingsFunction() }
+    /// Seats the player again where they are now (mkw_visionos_recenter).
+    func recenter() { recenterFunction() }
+    /// What the game wants of the immersive space (mkw_visionos_presentation_state): whether it
+    /// should be open, whether the headset presents the game, and the race scenes entered so far.
+    func presentationState() -> (spaceWanted: Bool, headsetPresenting: Bool, raceSerial: UInt32) {
+        var serial: UInt32 = 0
+        let bits = presentationStateFunction(&serial)
+        return (bits & 1 != 0, bits & 2 != 0, serial)
+    }
     var lastError: String { lastErrorFunction().map { String(cString: $0) } ?? "" }
 }

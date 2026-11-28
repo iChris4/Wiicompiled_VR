@@ -222,9 +222,39 @@ void TestBulletBill() {
     Check(!in_bullet(local), "an unreadable accessor is never a Bullet Bill");
 }
 
+// The Vision Pro opens its immersive space only for a race a player on this console takes
+// part in: never the title screen's demo race, whose racers are all CPUs.
+void TestLocalHuman() {
+    MakeRace(0);
+    for (uint32_t i = 1; i < 12; ++i) {
+        GuestMemory::Write32(kRaceData + 0x38 + i * 0xF0, 1); // CPU
+    }
+    Check(mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "an offline race has its local human");
+    MakeRace(7);
+    Check(mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "an online race finds its local human anywhere");
+    MakeRace(0);
+    for (uint32_t i = 0; i < 12; ++i) {
+        GuestMemory::Write32(kRaceData + 0x38 + i * 0xF0, 1); // CPU, the demo race
+    }
+    Check(!mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "the demo race has no local human");
+    MakeRace(0);
+    GuestMemory::bytes[kRaceData + 0x26] = 0;
+    Check(!mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "no local screen, no local human");
+    MakeRace(0);
+    GuestMemory::bytes[kRaceData + 0xB84] = 0xFF;
+    Check(!mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "an unassigned screen has no racer");
+    MakeRace(0);
+    GuestMemory::Write32(0x809BD728u, 0);
+    Check(!mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "no race data, no race");
+    MakeRace(0);
+    GuestMemory::fault_address = kRaceData + 0x24;
+    Check(!mkw::vr::detail::RaceHasLocalHuman<GuestMemory>(), "a faulting read is no race");
+}
+
 } // namespace
 
 int main() {
+    TestLocalHuman();
     TestSinglePlayer();
     TestEveryOnlineSlot();
     TestRosterRemapping();

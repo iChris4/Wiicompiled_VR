@@ -3,6 +3,9 @@
 #include "platform/visionos/visionos_host.h"
 
 #include "runtime_config.h"
+#include "vr/immersion_request.h"
+#include "vr/openxr_integration.h"
+#include "vr/mkw_vr_policy.h"
 #include "vr/openxr_wii_remote.h"
 #include "vr/visionos/xr_visionos.h"
 
@@ -200,6 +203,27 @@ void* StallWatchdogMain(void*) {
     return nullptr;
 }
 
+// SDL marks its window minimized when the app resigns active (the Digital Crown's
+// Home View, say), which stops Aurora's frames, and restores it on the app's
+// UIApplicationDidBecomeActive. In an app of several scenes that notification can
+// come before the resignation of the scene that is leaving, and the window then
+// stays minimized while the player looks at it: Aurora refused every frame and the
+// game looked frozen. So the app also reports each scene it brings in front of the
+// player, and SDL's own foreground path restores the window (its flags and focus,
+// not just Aurora's state). The minimize itself stays SDL's: a backgrounded app may
+// not use the GPU.
+void ReturnToForeground(const char* why) {
+    SDL_Window* window = aurora_get_window();
+    if (window == nullptr || SDL_WasInit(SDL_INIT_VIDEO) == 0) {
+        return;
+    }
+    if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) == 0) {
+        return;
+    }
+    NSLog(@"[mkw-visionos] %s: the game's window was still minimized; restoring it", why);
+    SDL_OnApplicationDidEnterForeground();
+}
+
 // A window pinch as the desktop mouse, for the in-game settings bar (ImGui reads
 // SDL's mouse events for Aurora's window, in its window coordinates, which the
 // displayed snapshot spans). `phase` as mkw_visionos_window_pointer's.
@@ -260,6 +284,9 @@ void mkw_visionos_set_directories(const char* data_dir, const char* resources_di
 
 void mkw_visionos_set_layer_renderer(void* layer_renderer) {
     xr_visionos_set_layer_renderer(layer_renderer);
+    if (layer_renderer != nullptr) {
+        ReturnToForeground("immersive space opened");
+    }
 }
 
 bool mkw_visionos_layer_invalidated(void) {
@@ -281,6 +308,10 @@ void mkw_visionos_set_window_visible(bool visible) {
     aurora_set_display_layer_visible(visible);
 }
 
+void mkw_visionos_scene_active(void) {
+    ReturnToForeground("scene active");
+}
+
 void mkw_visionos_window_pointer(int phase, float u, float v) {
     // (u, v) is on the displayed image, which is Aurora's whole snapshot; the game
     // picture sits letterboxed inside it, as on the headset's virtual screen
@@ -297,6 +328,25 @@ void mkw_visionos_window_pointer(int phase, float u, float v) {
     // wii_remote::HostPointer's phases: touching, ended, cancelled.
     mkw::vr::OpenXRSetHostPointer(phase == 2 ? 1 : (phase == 3 ? 2 : 0), {x, y});
     PushWindowMouse(phase, u, v);
+}
+
+uint32_t mkw_visionos_presentation_state(uint32_t* race_serial) {
+    // Polled from the main thread only, so the request needs no lock of its own.
+    static mkw::vr::ImmersionRequest request;
+    const mkw::vr::MkwVRPolicySnapshot snapshot = mkw::vr::MkwVRPolicyGetSnapshot();
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+    const bool open =
+        request.Update(mkw::vr::MkwVRPolicyImmersiveWanted(snapshot), !snapshot.race_intro_pending, now);
+    if (race_serial != nullptr) {
+        *race_serial = snapshot.race_serial;
+    }
+    return (open ? 1u : 0u) | (snapshot.session_active ? 2u : 0u);
+}
+
+void mkw_visionos_recenter(void) {
+    mkw::vr::OpenXRRequestRecenter();
 }
 
 void mkw_visionos_toggle_settings(void) {

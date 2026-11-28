@@ -55,6 +55,11 @@ void* mkw_visionos_display_layer(void);
 // drawables.
 void mkw_visionos_set_window_visible(bool visible);
 
+// A scene of the app (the game window, the launcher or the immersive space) is
+// active in front of the player. SDL stops the game's frames when the app resigns
+// active and does not always see it come back; this restores them.
+void mkw_visionos_scene_active(void);
+
 // A pinch on the game window: `phase` 0 began, 1 moved, 2 ended, 3 cancelled;
 // (u, v) where it is on the displayed image, 0..1 from its top left. It aims
 // the game's Wii Remote pointer there, and the pinch ending presses A, as the
@@ -63,6 +68,19 @@ void mkw_visionos_window_pointer(int phase, float u, float v);
 
 // Shows or hides the in-game settings bar (the desktop's F10).
 void mkw_visionos_toggle_settings(void);
+
+// What the game wants of the immersive space, polled by the app (main thread).
+// Bit 0: the space should be open: a race shown immersively (Immersive or
+// Immersive window, not Flat Screen) that a player on this console takes part in,
+// past its course preview, and no longer once it is over (vr/immersion_request.h).
+// Bit 1: the headset presents the game (the session runs). `race_serial`
+// (optional) counts race scenes entered, so the app can tell a new race from the
+// one whose space the player closed.
+uint32_t mkw_visionos_presentation_state(uint32_t* race_serial);
+
+// Seats the player again where they are now (OpenXRRequestRecenter): the Digital
+// Crown's long press, and the app once a new space's tracking has settled.
+void mkw_visionos_recenter(void);
 
 // Starts the runtime on the game thread. False when it is already running or
 // the thread could not be created (see mkw_visionos_last_error).

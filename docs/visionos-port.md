@@ -323,15 +323,90 @@ and the pinch ending presses A for 120 ms (`mkw_visionos_window_pointer`,
 `wii_remote::HostPointer`, merged into the Wii Remote sample while the headset
 supplies no pointer). It is also pushed as SDL mouse events for the settings
 bar. Hands are not tracked outside an immersive space, so racing in the window
-needs a game controller.
+needs a game controller. visionOS turns a controller's buttons into pinches on
+the window the player looks at; a `GCEventInteraction` for gamepads on the
+game's view keeps them for the Game Controller framework, which SDL and so the
+game read.
 
-**Enter immersive** in the ornament opens the immersive space: a race shows
-there as Immersive or Immersive window, the menus on the virtual screen. The
-game window stays open, empty, without hit testing and with its system
-overlays hidden, so the app keeps a scene when the space closes: visionOS ends
-an app with none. `attach` marks the space open; the watchdog clears that when
-the layer is invalidated (the Digital Crown), and the game goes on in the
-window. The provider's session follows each space: STOPPING and IDLE when it
+The immersive space follows the game. `MkwVRPolicyImmersiveWanted` asks for it
+during a race shown immersively (VR on, not Flat Screen) that a player on this
+console takes part in: the race scene's first screen has a local human racer
+(`RaceHasLocalHuman`, `mkw_vr_player.h`), so the title screen's demo race and
+replays stay in the window. With race intros on the virtual screen
+(`flat_race_intro`, the default) the course preview stays in the window too,
+and the space opens at the countdown. `ImmersionRequest`
+(`vr/immersion_request.h`) opens at once. A race past its course preview
+leaves its scene only when it is over (results and the pause menu are drawn
+over the race scene and count as the race), so the request lets go as soon as
+the wish ends: the menus, the next course's preview and the online vote get
+the window back without a wait, and each race of a cup opens its own space.
+Each race restarts its scene once early in its course preview (run logs:
+"exited RaceScene", "Scene Restart", then "race intro over"), two or three
+frames without a race scene; a preview shown immersively (`flat_race_intro`
+off) is held 0.5 s past the wish, which outlasts that.
+`mkw_visionos_presentation_state` reports that, the session's state and the
+count of race scenes entered (`MkwVRPolicyNoteRaceEntered`); the app's
+watchdog polls it ten times a second and opens or dismisses the space with the
+game window's environment actions, one request at a time
+(`GameModel.followImmersion`). A space the player closes with the Digital
+Crown, or one visionOS refused to open, stays closed for that race: the race
+goes on in the window, whose ornament then offers **Enter immersive**, and the
+next race opens it again.
+
+The game window stays open while the race is in the headset, empty and without
+hit testing, for two reasons: the app keeps a scene when the space closes
+(visionOS ends an app with none, and the Digital Crown would send the game to
+the background), and a controller's buttons reach the game only through a
+window. A `CompositorLayer` is no view and cannot ask for controller events, so
+the game window does it for the race too
+(`handlesGameControllerEvents(matching: .gamepad)` on its root while the game
+runs); without a window visionOS turns the buttons into pinches and only the
+stick clicks get through. The window sits where the player left it, often over
+the kart, so its scene hides the window bar and close button meanwhile
+(`Scene.persistentSystemOverlays`; the view modifier of that name leaves a
+window's controls alone). visionOS still shows them while the player looks at
+the window, and a pinch or a controller button can then close it. A window
+closed during the race only goes to the background, as the app's last
+nonimmersive scene, without disappearing, so its scene phase is what reports
+it: the app opens it again after 0.3 s (`GameModel.gameWindowLeft`), a wait
+the whole app's brief trip to the background on a Crown press does not
+outlast. When the race is over the app opens the window again as well, should
+it be gone, and waits for it to be on screen before it dismisses the space
+(`GameModel.showGameWindow`). If it does not come, the space stays, with the
+menus on the virtual screen, and the next poll tries again. The actions that
+open scenes belong to a scene's content, so the game window hands them to the
+model when it appears and, on visionOS 26, so does the space (`GameSpace`, a
+`CompositorContent` with an environment): the scene that appeared last is the
+one alive.
+
+When the Digital Crown closes the space, the app also asks for the game window
+at once, from the space's `onDisappear` on visionOS 26 and from the watchdog's
+poll, which only brings it forward when it is there. If visionOS has already
+sent the app to the background, the window is back when the player opens the
+app again: visionOS restores the app's last window, and the launcher, should it
+be the one that opens, opens the game window while a game runs.
+
+Each space starts a new ARKit session, whose first poses can still move as
+tracking settles, so the app recenters (`mkw_visionos_recenter`, which is
+`OpenXRRequestRecenter`) one second after the headset starts presenting, and the
+cockpit seat is measured from settled poses. On visionOS 26 the space's
+`onWorldRecenter` also recenters when the player holds the Digital Crown; a
+`CompositorContent` builder takes nothing conditional, so earlier systems open
+a second space declaration (`GameModel.legacyImmersiveSpaceID`) without that
+hook.
+
+SDL marks its window minimized when the app resigns active (the Digital Crown's
+Home View) and restores it on `UIApplicationDidBecomeActive`. With several
+scenes that notification can arrive before the leaving scene resigns, which left
+the window minimized while the player looked at it: Aurora refused every frame
+and the game froze. The app therefore reports every scene that becomes active
+(`mkw_visionos_scene_active`: the app's aggregate scene phase and the game
+window's) and an immersive space's layer renderer arriving, and the bridge runs
+SDL's own `SDL_OnApplicationDidEnterForeground` when the window is still
+minimized, logging that it did. A backgrounded app still stops its frames,
+since it may not use the GPU.
+
+The provider's session follows each space: STOPPING and IDLE when it
 closes, READY on the next one's layer renderer, with a new ARKit session for it
 (`Compositor::EnsureTracking`). The compositor holds the renderer a frame came
 from until that frame ends (`m_frameRenderer`), since the app sets the next
@@ -645,6 +720,17 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   arms" shows the wearer's arms when on and the character body when off.
   With the space always in mixed immersion, `[vr] passthrough` alone shows
   the room around the menu screen, or black all around it when off.
+- The game window and the immersive space, on the device: a race shown
+  immersively opens the space once its course preview is over and stays in it
+  through the countdown; a controller drives the race from its first frame in
+  the space, through the empty game window kept open behind it; and that
+  window, closed mid-race, comes back on its own while the race carries on.
+  Next Race returns to the window at once, without the loading screen in the
+  space; a Grand Prix goes back to the window between races and into the space
+  again at each countdown; and the Digital Crown mid-race leaves the race
+  playing in the window, with no glimpse of the Home View. Online, with the app
+  rebuilt for Retro Rewind 6.13.5 and the headset's pack updated to it, a few
+  Retro WFC races went from the window to the space and back without a fault.
 
 Not done: comfort tuning of the projection quad depth, the gesture thresholds,
 `render_scale`. Things to expect to tune first on hardware: the constant depth the
@@ -667,9 +753,9 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   compositor's late reprojection is planar. Writing the game's real depth
   would need Aurora to export its depth buffers through the same IOSurface
   bridge.
-- The immersive space opens only with Enter immersive. Opening it at an
-  immersive race's countdown, and closing it once the game is back in its menus,
-  is the next step.
+- Opening the space needs visionOS's consent: with the player in another app
+  when a race begins, it can be refused, and the race then plays in the window
+  with Enter immersive offered.
 - One freeze after the Crown closed the space at the start of a race was seen
   once (frame-first pacing) and not again in 38 later round trips. The stall
   detector below reports where the threads wait if it recurs.
