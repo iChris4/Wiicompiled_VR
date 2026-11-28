@@ -307,7 +307,10 @@ Play starts the game thread at once and opens the game window, an ordinary
 window in the Shared Space, so the player's other apps stay usable beside it
 and the Digital Crown leaves the game running. The window hosts Aurora's
 display layer, letterboxed at the game's aspect, and keeps 16:9 as it is
-resized (UIKit's uniform resizing). It is a window group keyed by one value, so
+resized (UIKit's uniform resizing). Its plain style shows black rather than
+glass around the picture and clips nothing, so the picture is clipped to the
+corners of visionOS's own windows (a continuous 46 pt radius, measured against a
+default window in the simulator). It is a window group keyed by one value, so
 opening it again brings the same window forward: the layer can only be in one
 view, and the view last put in a window takes it. Its ornament holds Settings
 (the settings bar, pushed as the desktop's F10) and Quit game. Once it is on

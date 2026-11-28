@@ -18,6 +18,12 @@ struct GameWindowView: View {
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
+    /// The corner of a default (glass) visionOS window, which clips its content to a continuous
+    /// rounded rectangle of this radius in points, whatever the window's size. SwiftUI gives no
+    /// such value; ConcentricRectangle (visionOS 26) rounded only a plain window's leading
+    /// corners in the simulator.
+    private static let windowCornerRadius: CGFloat = 46
+
     var body: some View {
         Group {
             if model.phase == .running && model.immersiveOpen {
@@ -32,6 +38,9 @@ struct GameWindowView: View {
             } else if let library = GameLibrary.shared, model.phase == .running {
                 GameLayerView(library: library)
                     .background(.black)
+                    // A plain window draws no frame and does not clip what it shows: the
+                    // picture takes the rounded corners of visionOS's own windows itself.
+                    .clipShape(RoundedRectangle(cornerRadius: Self.windowCornerRadius, style: .continuous))
             } else {
                 // No game behind this window: the one visionOS restores when the app is
                 // launched again, or the game ended. It is the launcher then, so Play (and why
