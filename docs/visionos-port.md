@@ -227,9 +227,10 @@ apply as on the desktop. Haptics are no-ops.
   base translation's inlining, to that file). So the configure records the
   pack version and the `Code.pul` SHA-256 the translation used
   (`RetroRewindBuild.swift`, generated from `App/RetroRewindBuild.swift.in`),
-  the launcher installs the pack only up to that version, and a pack whose
-  `Code.pul` differs is shown as a mismatch and not played until the app is
-  rebuilt from it.
+  the launcher installs the pack only up to that version. A pack whose
+  `Code.pul` differs is not played: one older than that version (the app
+  rebuilt for a newer Retro Rewind) is offered the update to it, and any other
+  is shown as a mismatch until the app is rebuilt from it.
 - **SDL without a window.** Aurora selects SDL's `offscreen` video driver and
   renders the flat image to a `CAMetalLayer` of its own
   (`aurora-main/lib/dawn/MetalBinding.mm`, `aurora-main/lib/window.cpp`): SDL

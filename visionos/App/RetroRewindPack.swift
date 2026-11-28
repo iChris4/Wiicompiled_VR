@@ -54,6 +54,9 @@ enum RetroRewindPack {
         case notInstalled
         /// A pack this build can play.
         case ready(version: String)
+        /// An older pack than the one the mod was translated from (an app rebuilt for a newer
+        /// Retro Rewind): its Code.pul does not match, and updating to the app's version fixes it.
+        case outdated(version: String)
         /// The pack's Code.pul is not the one the mod was translated from; the app must be
         /// rebuilt from this pack (or the pack reinstalled at the app's version).
         case mismatch(version: String)
@@ -177,7 +180,9 @@ enum RetroRewindPack {
 
     static var status: Status {
         guard let version = installedVersion() else { return .notInstalled }
-        return codePulMatchesBuild() ? .ready(version: version) : .mismatch(version: version)
+        if codePulMatchesBuild() { return .ready(version: version) }
+        let target = RetroRewindBuild.packVersion
+        return !target.isEmpty && compare(version, target) < 0 ? .outdated(version: version) : .mismatch(version: version)
     }
 
     /// The version an install or update would leave on disk, or nil when the installed pack

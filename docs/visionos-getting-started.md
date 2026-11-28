@@ -138,7 +138,7 @@ drops the connection (the script retries).
 | Open the app after the 7-day expiry (free account) | `visionos/Make-VisionOS-App.command --reinstall` |
 | Update to a newer version of this project | `git pull`, then run the script again; it rebuilds what changed |
 | Add or remove Retro Rewind | Run the script with or without `--retro-rewind download` (the game is retranslated) |
-| Follow a Retro Rewind update that changed `Code.pul` | The app tells you it does not match the pack. Run `--retro-rewind download --retranslate` |
+| Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. Run `--retro-rewind download --retranslate`, then press **Update to** *version* under the launcher's Retro Rewind pack, which downloads only what changed |
 | Change graphics or controls | The launcher's **Settings** tab, or `Config.toml` in the Files app (On My Apple Vision Pro > WiiCompiled Vision > WiiCompiled) |
 | Make, change or share a Mii | The launcher's **Miis** tab (it imports and exports `.mii` files); then in the game, **License Settings > Change Mii** |
 | See your friend code, VR and VR history | The launcher's **Profiles** tab, once you have played Retro Rewind |

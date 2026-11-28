@@ -234,6 +234,9 @@ private struct RetroRewindPackView: View {
             } else {
                 Label("Retro Rewind \(version) installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
+        case .outdated(let version):
+            Label("Retro Rewind \(version) installed; this app needs \(RetroRewindBuild.packVersion)", systemImage: "arrow.down.circle.fill")
+                .foregroundStyle(.orange)
         case .mismatch(let version):
             Label("Retro Rewind \(version) does not match this app", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
         }
@@ -246,6 +249,8 @@ private struct RetroRewindPackView: View {
             return "The pack (about 2 GB: tracks, characters, menus) is downloaded from Retro Rewind's own server into the folder below; it is not part of this app. Downloading takes a while and needs about 5 GB free." + built
         case .ready:
             return "The pack is what the modded game reads next to the extracted disc." + built
+        case .outdated:
+            return "This app was built for a newer Retro Rewind than the pack below, so the game cannot run on it until the pack is updated. The update downloads only what changed since the installed version."
         case .mismatch:
             return "The pack's Binaries/Code.pul is not the one this app's Retro Rewind was translated from, and the game cannot run on it. Rebuild the app from this pack (visionos/Build-VisionOS.sh with the RetroRewind6 folder), or remove the folder below with the Files app and download the pack again." + built
         }
@@ -254,7 +259,7 @@ private struct RetroRewindPackView: View {
     private var actionTitle: String? {
         switch model.packStatus {
         case .notInstalled: return "Download Retro Rewind"
-        case .ready: return model.packUpdate.map { "Update to \($0)" }
+        case .ready, .outdated: return model.packUpdate.map { "Update to \($0)" }
         case .mismatch: return nil
         }
     }
