@@ -393,7 +393,10 @@ inline bool IsSupportedVrPerformanceLevel(std::string_view value) {
 // 4x4 pixel blocks, the higher the level the closer to the centre. Whether the
 // GPU device gets fragment density maps at all is decided at launch, so going
 // from "off" to a level takes a restart; between levels and back to "off" it is
-// live. Off by default; elsewhere than the Quest it does nothing.
+// live. Off by default. On the Vision Pro any level asks visionOS for a foveated
+// layer, whose rates the system chooses and moves with the wearer's gaze; it applies
+// when the next immersive space opens (mkw_visionos_foveation). Elsewhere it does
+// nothing.
 inline constexpr const char* kVrFoveationDefault = "off";
 inline constexpr std::array<std::string_view, 4> kVrFoveationLevels{"off", "low", "medium", "high"};
 

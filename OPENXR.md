@@ -272,11 +272,13 @@ its CPU and GPU domains: `boost`, `sustained_high`, `sustained_low`, `power_savi
 request (see `docs/quest-port.md`); desktop runtimes rarely offer the extension, and the setting
 then does nothing. It is read at launch, and the session log records whether the runtime accepted
 it and any later performance notification (a thermal or rendering warning).
-`foveation` (Quest only, default `off`) shades the edges of the immersive race view more coarsely:
-`off`, `low`, `medium` or `high`, see [Foveated rendering](#foveated-rendering). A session launched
-with it off runs without fragment density maps, so going from `off` to a level takes a restart;
-between levels, and back to `off`, it is live from the headset panel's VR tab. The launcher's
-Settings page has it too.
+`foveation` (Quest and Vision Pro, default `off`) shades the edges of the immersive race view more
+coarsely: `off`, `low`, `medium` or `high`, see [Foveated rendering](#foveated-rendering). On the
+Quest a session launched with it off runs without fragment density maps, so going from `off` to a
+level takes a restart; between levels, and back to `off`, it is live from the headset panel's VR
+tab. The launcher's Settings page has it too. On the Vision Pro any level means on, it applies when
+the next immersive space opens, and the launcher's Settings tab shows it as a switch that writes
+`medium` or `off`.
 
 ## Controllers
 
@@ -1398,6 +1400,34 @@ further 3 ms of the frame's GPU time) and draws both eyes in one Vulkan multivie
 GPU line then shows one `eyes` figure instead of `eyeL` and `eyeR`. In that pass every GX draw binds
 its pair of eye uniforms, indexed by the view; a draw the eyes keep on its recorded transforms, such as
 the dynamic shadows' tint quad, binds two copies of the uniform it recorded with.
+
+### On the Vision Pro
+
+visionOS foveates by itself, with the wearer's gaze: with `foveation` on, the app asks
+CompositorServices for a foveated layer (`isFoveationEnabled` in
+`visionos/App/ImmersiveGameView.swift`, only where `supportsFoveation` says the device can). Each
+drawable then carries one rasterization rate map per view, a logical screen larger
+than the texture it is drawn into, at full density where the wearer looks and coarser towards the
+edges. Measured on the device (visionOS 27, 2026-11-29): a 4493x3604 logical screen in 1856x1792
+physical pixels of a 1888x1792 texture, in 32x32 tiles, the same through a whole run. An unfoveated
+layer gets a uniform 1888x1792 texture, so the gaze area holds about 2.4 times the pixels across
+and twice the pixels down.
+
+Only the provider's composite goes through the map so far (`DrawLayers` in
+`runtime/src/vr/visionos/xr_visionos_compositor.mm`). Aurora still renders each eye uniformly, at
+`render_scale` times 1888x1792: the provider keeps that size for a foveated layer, whose viewport
+is the logical screen. At `render_scale` 1.0 or less the picture is the same as on an unfoveated
+layer. Above it, the extra pixels reach the area the wearer looks at instead of being scaled
+down into the 1888x1792 drawable, at the full GPU cost of the larger eye. Rendering the eyes
+themselves through the map, which would give that sharpness for less than a uniform eye costs, is
+the next step (`docs/visionos-port.md`, "Known gaps").
+
+Under a map Metal counts a pass's viewport and scissor rectangles in the logical screen's pixels,
+and gives a fragment its position (`[[position]]`) in physical pixels. A test pass on the device
+showed both: a scissor 928 pixels wide covered the 83 physical columns that the left 928 logical
+pixels map to, and each fragment read its physical position. The run log has one
+`[mkw-visionos] layer: foveation` line per immersive space (on or off, asked for, supported) and
+one `foveation, view N` line per view when its sizes are first seen and when they change.
 
 ## Voice chat in the headset
 

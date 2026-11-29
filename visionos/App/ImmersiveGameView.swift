@@ -50,8 +50,18 @@ struct GameLayerConfiguration: CompositorLayerConfiguration {
         // The compositor works in sRGB; the provider samples the game's sRGB swapchain images.
         configuration.colorFormat = .bgra8Unorm_srgb
         configuration.depthFormat = .depth32Float
-        // Foveation would have the provider render through a rasterization rate map; it
-        // draws full-view quads of the game's eye images instead, at the eyes' own resolution.
-        configuration.isFoveationEnabled = false
+        // [vr] foveation: each drawable then comes with rasterization rate maps, a larger
+        // logical view drawn into smaller textures at full density where the wearer looks,
+        // which the provider composites through (runtime/src/vr/visionos). The provider
+        // draws one pass per view with that view's own map, which the dedicated layout
+        // gives; without it, or on the simulator, the layer stays uniform.
+        let wanted = GameLibrary.shared?.foveation ?? false
+        var foveated = wanted && capabilities.supportsFoveation
+        if foveated && !capabilities.supportedLayouts(options: [.foveationEnabled]).contains(.dedicated) {
+            foveated = false
+        }
+        configuration.isFoveationEnabled = foveated
+        NSLog("[mkw-visionos] layer: foveation %@ (asked for %@, supported %@)", foveated ? "on" : "off",
+              wanted ? "on" : "off", capabilities.supportsFoveation ? "yes" : "no")
     }
 }

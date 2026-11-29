@@ -38,6 +38,7 @@ final class GameLibrary: @unchecked Sendable {
     private let requestQuitFunction: VoidFunction
     private let lastErrorFunction: StringFunction
     private let realArmsFunction: BoolFunction
+    private let foveationFunction: BoolFunction
     private let displayLayerFunction: PointerFunction
     private let setWindowVisibleFunction: SetBool
     private let sceneActiveFunction: VoidFunction
@@ -114,6 +115,7 @@ final class GameLibrary: @unchecked Sendable {
         requestQuitFunction = try symbol("mkw_visionos_request_quit", as: VoidFunction.self)
         lastErrorFunction = try symbol("mkw_visionos_last_error", as: StringFunction.self)
         realArmsFunction = try symbol("mkw_visionos_real_arms", as: BoolFunction.self)
+        foveationFunction = try symbol("mkw_visionos_foveation", as: BoolFunction.self)
         displayLayerFunction = try symbol("mkw_visionos_display_layer", as: PointerFunction.self)
         setWindowVisibleFunction = try symbol("mkw_visionos_set_window_visible", as: SetBool.self)
         sceneActiveFunction = try symbol("mkw_visionos_scene_active", as: VoidFunction.self)
@@ -145,6 +147,8 @@ final class GameLibrary: @unchecked Sendable {
     func requestQuit() { requestQuitFunction() }
     /// [vr] real_arms: whether the immersive space shows the wearer's own arms.
     var realArms: Bool { realArmsFunction() }
+    /// [vr] foveation, as off or on: whether the immersive space's layer is foveated.
+    var foveation: Bool { foveationFunction() }
     /// The CAMetalLayer the game presents its flat image to (mkw_visionos_display_layer).
     var displayLayer: UnsafeMutableRawPointer? { displayLayerFunction() }
     func setWindowVisible(_ visible: Bool) { setWindowVisibleFunction(visible) }

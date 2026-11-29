@@ -97,6 +97,11 @@ int mkw_visionos_exit_code(void);
 // follow the panel live.
 bool mkw_visionos_real_arms(void);
 
+// The [vr] foveation preference, read here as off or on (any level): whether the
+// immersive space's layer is foveated, so that CompositorServices hands out rasterization
+// rate maps with its drawables. The app reads it when a space opens (each race).
+bool mkw_visionos_foveation(void);
+
 // Asks the runtime to quit the way closing its window would. Returns once the
 // request is posted, not once the game stopped.
 void mkw_visionos_request_quit(void);

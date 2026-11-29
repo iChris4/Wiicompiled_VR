@@ -306,6 +306,68 @@ cp_drawable_t FirstDrawable(cp_frame_t frame) {
 #pragma clang diagnostic pop
 }
 
+// ---------------------------------------------------------------------------
+// Foveation. A foveated layer ([vr] foveation) hands out, with each drawable, one
+// rasterization rate map per texture: the view is a larger logical screen drawn into a
+// smaller texture, at full density where the wearer looks and coarser around it.
+
+// The map of a drawable's texture, nil on an unfoveated layer.
+id<MTLRasterizationRateMap> RateMapFor(cp_drawable_t drawable, size_t textureIndex) {
+    return textureIndex < cp_drawable_get_rasterization_rate_map_count(drawable)
+               ? cp_drawable_get_rasterization_rate_map(drawable, textureIndex)
+               : nil;
+}
+
+// What the run log last said of each view's map, on the pacing thread: the sizes are logged
+// when first seen and when they change (the physical size may follow the render quality).
+struct FoveationSeen {
+    NSUInteger textureWidth = 0, textureHeight = 0;
+    NSUInteger screenWidth = 0, screenHeight = 0;
+    NSUInteger physicalWidth = 0, physicalHeight = 0;
+    uint32_t unloggedChanges = 0;
+    int64_t loggedNanos = 0;
+};
+std::array<FoveationSeen, kViewCount> g_foveationSeen;
+
+void NoteFoveation(size_t viewIndex, cp_drawable_t drawable, id<MTLTexture> color, const MTLViewport& viewport,
+                   id<MTLRasterizationRateMap> map, id<MTLDevice> device) {
+    if (viewIndex >= g_foveationSeen.size()) {
+        return;
+    }
+    FoveationSeen& seen = g_foveationSeen[viewIndex];
+    const MTLSize screen = map.screenSize;
+    const MTLSize physical = [map physicalSizeForLayer:0];
+    if (seen.textureWidth == color.width && seen.textureHeight == color.height && seen.screenWidth == screen.width &&
+        seen.screenHeight == screen.height && seen.physicalWidth == physical.width &&
+        seen.physicalHeight == physical.height) {
+        return;
+    }
+    const bool first = seen.loggedNanos == 0;
+    seen.textureWidth = color.width;
+    seen.textureHeight = color.height;
+    seen.screenWidth = screen.width;
+    seen.screenHeight = screen.height;
+    seen.physicalWidth = physical.width;
+    seen.physicalHeight = physical.height;
+    const int64_t now = NowNanos();
+    if (!first && now - seen.loggedNanos < 1'000'000'000) {
+        ++seen.unloggedChanges;
+        return;
+    }
+    const MTLSize granularity = map.physicalGranularity;
+    Log("foveation, view %zu: texture %lux%lu, viewport %.0fx%.0f at (%.0f, %.0f), %zu map(s) with %lu layer(s), "
+        "screen %lux%lu, physical %lux%lu, granularity %lux%lu, map on the compositor's device: %s; %u change(s) "
+        "not logged since the last line",
+        viewIndex, static_cast<unsigned long>(color.width), static_cast<unsigned long>(color.height), viewport.width,
+        viewport.height, viewport.originX, viewport.originY, cp_drawable_get_rasterization_rate_map_count(drawable),
+        static_cast<unsigned long>(map.layerCount), static_cast<unsigned long>(screen.width),
+        static_cast<unsigned long>(screen.height), static_cast<unsigned long>(physical.width),
+        static_cast<unsigned long>(physical.height), static_cast<unsigned long>(granularity.width),
+        static_cast<unsigned long>(granularity.height), map.device == device ? "yes" : "no", seen.unloggedChanges);
+    seen.unloggedChanges = 0;
+    seen.loggedNanos = now;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -667,12 +729,22 @@ void Compositor::ReadViewGeometry(cp_drawable_t drawable) {
         geometry.fov = FovFromProjection(projection);
         cp_view_texture_map_t map = cp_view_get_view_texture_map(view);
         const MTLViewport viewport = cp_view_texture_map_get_viewport(map);
+        const size_t textureIndex = cp_view_texture_map_get_texture_index(map);
         geometry.width = static_cast<uint32_t>(std::lround(viewport.width));
         geometry.height = static_cast<uint32_t>(std::lround(viewport.height));
         if (geometry.width == 0 || geometry.height == 0) {
-            id<MTLTexture> texture = cp_drawable_get_color_texture(drawable, cp_view_texture_map_get_texture_index(map));
+            id<MTLTexture> texture = cp_drawable_get_color_texture(drawable, textureIndex);
             geometry.width = static_cast<uint32_t>(texture.width);
             geometry.height = static_cast<uint32_t>(texture.height);
+        }
+        if (id<MTLRasterizationRateMap> rateMap = RateMapFor(drawable, textureIndex)) {
+            // A foveated layer's viewport is the map's logical screen, more pixels than a
+            // uniform eye image should have: that image keeps the size an unfoveated layer
+            // has on this headset, or the map's physical size where that is larger.
+            const MTLSize physical = [rateMap physicalSizeForLayer:0];
+            geometry.width = std::max(static_cast<uint32_t>(physical.width), std::min(geometry.width, kDefaultEyeWidth));
+            geometry.height =
+                std::max(static_cast<uint32_t>(physical.height), std::min(geometry.height, kDefaultEyeHeight));
         }
         geometry.valid = true;
     }
@@ -926,8 +998,15 @@ void Compositor::DrawLayers(cp_drawable_t drawable, id<MTLCommandBuffer> command
             cp_drawable_compute_projection(drawable, cp_axis_direction_convention_right_up_back, viewIndex);
         const simd_float4x4 deviceFromView = cp_view_get_transform(view);
         const simd_float4x4 viewFromWorld = simd_mul(simd_inverse(deviceFromView), deviceFromWorld);
+        // On a foveated layer the view is drawn through this frame's map: the viewport is
+        // then the map's logical screen and the GPU fits it into the smaller texture.
+        id<MTLRasterizationRateMap> rateMap = RateMapFor(drawable, textureIndex);
+        if (rateMap != nil) {
+            NoteFoveation(viewIndex, drawable, color, viewport, rateMap, m_device);
+        }
 
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.rasterizationRateMap = rateMap;
         pass.colorAttachments[0].texture = color;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[0].slice = slice;
@@ -958,10 +1037,14 @@ void Compositor::DrawLayers(cp_drawable_t drawable, id<MTLCommandBuffer> command
         id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
         encoder.label = viewIndex == 0 ? @"left eye" : @"right eye";
         [encoder setViewport:viewport];
-        [encoder setScissorRect:MTLScissorRect{static_cast<NSUInteger>(viewport.originX),
-                                               static_cast<NSUInteger>(viewport.originY),
-                                               static_cast<NSUInteger>(viewport.width),
-                                               static_cast<NSUInteger>(viewport.height)}];
+        if (rateMap == nil) {
+            [encoder setScissorRect:MTLScissorRect{static_cast<NSUInteger>(viewport.originX),
+                                                   static_cast<NSUInteger>(viewport.originY),
+                                                   static_cast<NSUInteger>(viewport.width),
+                                                   static_cast<NSUInteger>(viewport.height)}];
+        }
+        // A foveated view has its texture to itself (the dedicated layout,
+        // ImmersiveGameView.swift), so the default scissor, the whole target, is the view.
         [encoder setDepthStencilState:m_depthState];
         [encoder setFragmentSamplerState:m_sampler atIndex:0];
         [encoder setCullMode:MTLCullModeNone];

@@ -422,6 +422,12 @@ bool mkw_visionos_real_arms(void) {
     return RuntimeConfigFile::VrRealArms();
 }
 
+bool mkw_visionos_foveation(void) {
+    // The Quest's levels choose its own density rings; here the system decides the rates
+    // and follows the wearer's gaze, so any level means on.
+    return RuntimeConfigFile::VrFoveation() != "off";
+}
+
 void mkw_visionos_request_quit(void) {
     if (!g_running.load(std::memory_order_acquire)) {
         return;

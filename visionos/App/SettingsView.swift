@@ -35,8 +35,8 @@ final class ConfigStore: ObservableObject {
 }
 
 /// Settings for the things the Vision Pro build supports, laid out as the Quest launcher's
-/// Settings page (android/.../launcher/SettingsPage.kt). Quest-only options (foveation, the
-/// runtime performance level, Touch-controller hand tracking) are left out.
+/// Settings page (android/.../launcher/SettingsPage.kt). Quest-only options (the foveation
+/// levels, the runtime performance level, Touch-controller hand tracking) are left out.
 struct SettingsView: View {
     @StateObject private var store = ConfigStore()
 
@@ -144,6 +144,11 @@ struct SettingsView: View {
                       help: "Scales the eye resolution the Vision Pro recommends. Higher is sharper and costs GPU time; lower it if races stutter.",
                       range: 0.25...2.0, step: 0.05, format: { String(format: "%.2fx", $0) },
                       value: numberBinding("vr", "render_scale", in: 0.25...2.0, default: 1.0))
+            // [vr] foveation: the Quest's levels choose its own rings; here the system decides.
+            ToggleRow(title: "Foveated rendering",
+                      help: "Lets the Vision Pro draw the part of the race you look at with more detail than the edges of your view. Applies from the next race.",
+                      isOn: binding(get: { (store.config.string("vr", "foveation") ?? "off") != "off" },
+                                    set: { on in store.edit { $0.setString("vr", "foveation", on ? "medium" : "off") } }))
             ChoiceRow(title: "VR frame interpolation",
                       help: "Renders extra frames between game frames at the headset's rate. Needs GPU headroom and adds one game frame of latency.",
                       options: ["Off", "Auto", "72 FPS", "90 FPS", "120 FPS"],

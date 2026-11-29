@@ -70,12 +70,12 @@ the SDK is needed.
 
 | OpenXR | visionOS |
 | --- | --- |
-| Instance, system, `xrEnumerateViewConfigurationViews` | The `cp_layer_renderer_t` the app hands over (`xr_visionos_set_layer_renderer`); eye sizes from the first drawable's view texture map, 1920 x 1824 until one is seen. |
+| Instance, system, `xrEnumerateViewConfigurationViews` | The `cp_layer_renderer_t` the app hands over (`xr_visionos_set_layer_renderer`); eye sizes from the first drawable's view texture map, 1888 x 1792 until one is seen. A foveated layer's viewport is its rate map's logical screen (4493 x 3604), so there the eye keeps 1888 x 1792, or the map's physical size where that is larger. |
 | Session states | `cp_layer_renderer_get_state`: paused → `READY`/`SYNCHRONIZED` (should-render off), running → `VISIBLE`, `FOCUSED`, invalidated → `STOPPING`, `EXITING`. |
 | `xrWaitFrame` | `cp_layer_renderer_query_next_frame` + `cp_frame_predict_timing`; the predicted display time is the frame's presentation time, the period its measured cadence (11.1 ms until measured). That time is the slot the compositor shows the frame in, about 27 ms after it is begun, so the Metal backend marks it exact and VR interpolation's scene playback follows its steps even for an image rendered late (`exact_display_times`; OPENXR.md, "Scene playback"). |
 | `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until(optimal_input_time)`, `cp_frame_start_submission`, the drawable. |
 | `xrLocateViews` | `cp_view_get_transform` (device-from-view) composed with the ARKit device anchor at the display time; the FOV from `cp_drawable_compute_projection`, which the runtime turns back into its own projection. |
-| `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; `cp_drawable_encode_present`, `cp_frame_end_submission`. |
+| `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; on a foveated layer each view's pass goes through the drawable's rasterization rate map for that view's texture, with no scissor; `cp_drawable_encode_present`, `cp_frame_end_submission`. |
 | Swapchains | Triple-buffered `IOSurface`s with an `MTLTexture` each (`XrSwapchainImageMetalMKW` in `runtime/include/vr/visionos/xr_visionos.h`). |
 | Reference spaces | `LOCAL` and `STAGE` are the ARKit world origin, `VIEW` the device anchor. |
 | Actions | `xr_visionos_input.mm`: hand-tracking gestures. |
@@ -310,7 +310,8 @@ apply as on the desktop. Haptics are no-ops.
 Profiles tab when the app carries Retro Rewind, a Miis tab and a Settings tab;
 the game's window (`GameWindowView`); and an `ImmersiveSpace` whose content is
 a `CompositorLayer` (dedicated layout, `bgra8Unorm_srgb`, `depth32Float`,
-foveation off), whose `LayerRenderer` goes to the provider.
+foveated when `[vr] foveation` is on and the device supports it), whose
+`LayerRenderer` goes to the provider.
 
 Play starts the game thread at once and opens the game window, an ordinary
 window in the Shared Space, so the player's other apps stay usable beside it
@@ -432,8 +433,8 @@ submission instead of failing (`OpenXRMetalBackend::RepeatFrame`).
 
 The Settings tab mirrors the Quest launcher's Settings page
 (`android/.../launcher/SettingsPage.kt`) for what the Vision Pro supports:
-camera, headset (render scale, frame interpolation), virtual screen, rendering,
-controls, volume, files and diagnostics. It edits `Config.toml` with
+camera, headset (render scale, foveated rendering, frame interpolation), virtual
+screen, rendering, controls, volume, files and diagnostics. It edits `Config.toml` with
 `visionos/App/TomlConfig.swift`, a port of the Quest's `TomlConfig.kt` that
 follows `RuntimeConfigFile::WriteSetting` line for line, so comments and keys it
 does not know survive. Every change is saved at once and applies at Play. A
@@ -744,6 +745,14 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   playing in the window, with no glimpse of the Home View. Online, with the app
   rebuilt for Retro Rewind 6.13.5 and the headset's pack updated to it, a few
   Retro WFC races went from the window to the space and back without a fault.
+- The foveated layer, on the device (2026-11-29, two Retro Rewind races at
+  render scale 75%, `resolution_multiplier` 1): visionOS granted it, the player
+  saw nothing wrong with the picture, and the maps kept their sizes through the
+  run (OPENXR.md, "Foveated rendering"). A test pass in that build, since
+  removed, showed that viewports and scissors count logical pixels under a map
+  and fragment positions physical ones. visionOS ran these races at 100 Hz, so their
+  late frames (7 in 1000, nearly all under 1 ms past the deadline, the worst
+  7.7 ms) do not compare with the 90 Hz uniform lap's (2 in 1000).
 
 Not done: comfort tuning of the projection quad depth, the gesture thresholds,
 `render_scale`. Things to expect to tune first on hardware: the constant depth the
@@ -759,9 +768,18 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   the flick speeds were set on a Quest 3; ARKit's skeleton may want different
   ones. Manual drift has no gesture. With the option off, racing needs a
   Bluetooth controller.
-- Foveated rendering is off; CompositorServices' rasterization rate maps would
-  have to shape Dawn's eye passes, the same problem the Quest solved with a
-  Dawn patch (`docs/quest-port.md`, "Foveated rendering").
+- Foveated rendering stops at the composite. With `[vr] foveation` on, the
+  layer is foveated and the provider composites through its rate maps, but
+  Aurora still renders uniform eyes, so the setting changes nothing at
+  `render_scale` 1.0 or less and saves no GPU time (OPENXR.md, "Foveated
+  rendering"). The eyes need their own passes drawn through the map: Dawn's
+  Metal backend has no rate-map support, so it needs a patch like the Quest's
+  (`aurora-main/patches/dawn`), with the eye's logical size as Aurora's
+  viewport and scissor size, and the provider sampling the warped image through
+  `rasterization_rate_map_decoder`. Fragment positions are physical under a
+  map, so GX fog range adjustment, the one eye-pass shader feature that reads
+  the fragment's position (`aurora-main/lib/gx/shader.cpp`), needs the logical
+  position instead.
 - The provider composites projection layers as quads at a fixed depth, so the
   compositor's late reprojection is planar. Writing the game's real depth
   would need Aurora to export its depth buffers through the same IOSurface
