@@ -39,8 +39,13 @@ int main() {
     Require(!Parse("[vr]\nfoveation = \"ultra\"\n").vrFoveation.has_value());
     Require(!Parse("[vr]\nfoveation = 2\n").vrFoveation.has_value());
     Require(!Parse("[vr]\n").vrFoveation.has_value());
-    // Off on both since the Quest's defaults became its tester's settings (2026-10-22).
+    // Off on the PC and the Quest since the Quest's defaults became its tester's settings
+    // (2026-10-22); on, at any level, on the Vision Pro.
+#if defined(MKW_PLATFORM_VISIONOS)
+    Require(std::string_view(RuntimeConfigFile::kVrFoveationDefault) == "medium");
+#else
     Require(std::string_view(RuntimeConfigFile::kVrFoveationDefault) == "off");
+#endif
     Require(RuntimeConfigFile::VrFoveationLevelIndex("off") == 0);
     Require(RuntimeConfigFile::VrFoveationLevelIndex("low") == 1);
     Require(RuntimeConfigFile::VrFoveationLevelIndex("medium") == 2);

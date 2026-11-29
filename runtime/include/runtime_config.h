@@ -395,9 +395,14 @@ inline bool IsSupportedVrPerformanceLevel(std::string_view value) {
 // from "off" to a level takes a restart; between levels and back to "off" it is
 // live. Off by default. On the Vision Pro any level asks visionOS for a foveated
 // layer, whose rates the system chooses and moves with the wearer's gaze; it applies
-// when the next immersive space opens (mkw_visionos_foveation). Elsewhere it does
-// nothing.
+// when the next immersive space opens (mkw_visionos_foveation). There it is on by
+// default: the eyes are far sharper where the wearer looks, for no more late frames
+// than uniform eyes (docs/visionos-port.md). Elsewhere it does nothing.
+#if defined(MKW_PLATFORM_VISIONOS)
+inline constexpr const char* kVrFoveationDefault = "medium";
+#else
 inline constexpr const char* kVrFoveationDefault = "off";
+#endif
 inline constexpr std::array<std::string_view, 4> kVrFoveationLevels{"off", "low", "medium", "high"};
 
 inline bool IsSupportedVrFoveation(std::string_view value) {

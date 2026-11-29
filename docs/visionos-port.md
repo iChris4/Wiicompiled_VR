@@ -797,8 +797,8 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   the flick speeds were set on a Quest 3; ARKit's skeleton may want different
   ones. Manual drift has no gesture. With the option off, racing needs a
   Bluetooth controller.
-- Foveated rendering is off by default (`[vr] foveation`). On, it covers the
-  immersive race's eyes only: in a foveated space the immersive window and the
+- Foveated rendering (`[vr] foveation`, on by default since 2026-11-29) covers
+  the immersive race's eyes only: in a foveated space the immersive window and the
   virtual screen are drawn uniform at the drawables' full size, whatever
   `render_scale`. The render quality has a floor somewhere between render
   scale 0.25 and 1.0, not measured, and before visionOS 26 the scale does

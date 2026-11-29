@@ -274,13 +274,13 @@ its CPU and GPU domains: `boost`, `sustained_high`, `sustained_low`, `power_savi
 request (see `docs/quest-port.md`); desktop runtimes rarely offer the extension, and the setting
 then does nothing. It is read at launch, and the session log records whether the runtime accepted
 it and any later performance notification (a thermal or rendering warning).
-`foveation` (Quest and Vision Pro, default `off`) shades the edges of the immersive race view more
-coarsely: `off`, `low`, `medium` or `high`, see [Foveated rendering](#foveated-rendering). On the
-Quest a session launched with it off runs without fragment density maps, so going from `off` to a
-level takes a restart; between levels, and back to `off`, it is live from the headset panel's VR
-tab. The launcher's Settings page has it too. On the Vision Pro any level means on, it applies when
-the next immersive space opens, and the launcher's Settings tab shows it as a switch that writes
-`medium` or `off`.
+`foveation` (Quest and Vision Pro; default `off`, `medium` on the Vision Pro) shades the edges of
+the immersive race view more coarsely: `off`, `low`, `medium` or `high`, see
+[Foveated rendering](#foveated-rendering). On the Quest a session launched with it off runs without
+fragment density maps, so going from `off` to a level takes a restart; between levels, and back to
+`off`, it is live from the headset panel's VR tab. The launcher's Settings page has it too. On the
+Vision Pro any level means on, it applies when the next immersive space opens, and the launcher's
+Settings tab shows it as a switch that writes `medium` or `off`.
 
 ## Controllers
 
