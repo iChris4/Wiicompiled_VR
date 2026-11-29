@@ -366,6 +366,11 @@ struct WorkerTimings {
   uint64_t cyclePermitNs = 0;
   uint64_t cyclePrepareNs = 0;
   uint64_t cycleEncodeNs = 0;
+  // When scenes were sealed, relative to the retrace boundary they belong to (negative: before
+  // it): the earliest and the latest. Scene playback tolerates a spread of a third of a display
+  // period at 100 Hz, half of one at 90 Hz (stereo_interpolation.hpp).
+  int64_t sealOffsetMinNs = std::numeric_limits<int64_t>::max();
+  int64_t sealOffsetMaxNs = std::numeric_limits<int64_t>::min();
 };
 WorkerTimings g_workerTimings;
 constexpr uint64_t kWorkerLateNs = 5'000'000;
@@ -2546,12 +2551,17 @@ void log_stereo_motion(const AuroraStereoFrame& input, uint64_t sampleTime, floa
   // (it cannot while it runs a game frame's cycle), the renderer lock (a GX drain holds it), and
   // their own render; the longest game-frame cycle with its stages, and the longest GX drain.
   auto& timings = g_workerTimings;
+  const bool sealsSeen = timings.sealOffsetMinNs <= timings.sealOffsetMaxNs;
   Log.info("[vr-worker] images={} late={} wake={:.2f}ms lock-wait={:.2f}ms render={:.2f}ms | cycles={} long={} "
-           "longest={:.2f}ms (seal {:.2f}, permit {:.2f}, prepare {:.2f}, encode {:.2f}) | gx-lock-hold={:.2f}ms",
+           "longest={:.2f}ms (seal {:.2f}, permit {:.2f}, prepare {:.2f}, encode {:.2f}) | gx-lock-hold={:.2f}ms | "
+           "sealed {:.2f} to {:.2f}ms from the boundary",
            timings.images, timings.imagesLate, timings.imageWakeMaxNs / 1e6, timings.imageLockWaitMaxNs / 1e6,
            timings.imageRenderMaxNs / 1e6, timings.cycles, timings.cyclesLong, timings.cycleMaxNs / 1e6,
            timings.cycleSealNs / 1e6, timings.cyclePermitNs / 1e6, timings.cyclePrepareNs / 1e6,
-           timings.cycleEncodeNs / 1e6, timings.gxLockHoldMaxNs.exchange(0, std::memory_order_relaxed) / 1e6);
+           timings.cycleEncodeNs / 1e6, timings.gxLockHoldMaxNs.exchange(0, std::memory_order_relaxed) / 1e6,
+           sealsSeen ? timings.sealOffsetMinNs / 1e6 : 0.0, sealsSeen ? timings.sealOffsetMaxNs / 1e6 : 0.0);
+  timings.sealOffsetMinNs = std::numeric_limits<int64_t>::max();
+  timings.sealOffsetMaxNs = std::numeric_limits<int64_t>::min();
   timings.images = timings.imagesLate = timings.cycles = timings.cyclesLong = 0;
   timings.imageWakeMaxNs = timings.imageLockWaitMaxNs = timings.imageRenderMaxNs = 0;
   timings.cycleMaxNs = timings.cycleSealNs = timings.cyclePermitNs = timings.cyclePrepareNs = timings.cycleEncodeNs = 0;
@@ -2737,6 +2747,11 @@ void seal_frame_locked(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx, u
   const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                            std::chrono::steady_clock::now().time_since_epoch()).count();
   g_stereoPlaybackClock.begin_scene(ctx.scheduleBaseNanos, ctx.scheduleIntervalNanos, now, continuous);
+  if (ctx.scheduleBaseNanos != 0) {
+    const int64_t sealOffset = static_cast<int64_t>(now) - static_cast<int64_t>(ctx.scheduleBaseNanos);
+    g_workerTimings.sealOffsetMinNs = std::min(g_workerTimings.sealOffsetMinNs, sealOffset);
+    g_workerTimings.sealOffsetMaxNs = std::max(g_workerTimings.sealOffsetMaxNs, sealOffset);
+  }
   gfx::expire_bind_group_cache();
 }
 

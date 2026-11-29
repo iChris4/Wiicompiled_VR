@@ -227,6 +227,8 @@ private:
     cp_frame_timing_t m_timing = nullptr;
     int64_t m_lastPresentationNanos = 0;
     int64_t m_periodNanos = kDefaultDisplayPeriodNs;
+    // When the open frame's submission started (BeginFrame), on the NowNanos clock.
+    int64_t m_submissionStartNanos = 0;
     std::array<ViewGeometry, kViewCount> m_views{};
     bool m_viewsSeen = false;
     // The newest drawable's rate map per view (ReadViewGeometry); nil on a uniform layer.

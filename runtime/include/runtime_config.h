@@ -638,16 +638,18 @@ inline void EnsureConfigFile() {
               "# Resolve indexed vertex attributes on the CPU into flat, aligned\n"
               "# records as the FIFO is decoded: one record per vertex for the GPU\n"
               "# instead of an index and a dependent array fetch. On by default on\n"
-              "# the Quest, where it took 8% off the eyes' GPU time; opt-in elsewhere.\n"
+              "# the Quest, where it took 8% off the eyes' GPU time, and on the Vision\n"
+              "# Pro; opt-in elsewhere.\n"
               "# deindex_vertices = true\n"
               "# Keep display lists that only draw (a model's shapes) resolved on the GPU\n"
               "# across frames, in a buffer of this many MiB; 0 keeps nothing. Needs\n"
-              "# deindex_vertices. 32 by default on the Quest, 0 elsewhere.\n"
+              "# deindex_vertices. 32 by default on the Quest and the Vision Pro, 0\n"
+              "# elsewhere.\n"
               "# geometry_cache_mb = 32\n"
               "# Draw the cached lists through the GPU's vertex-input stage instead of\n"
               "# decoding their records in the vertex shader: a quarter of a race's GPU\n"
-              "# time on the Quest, where it is on by default; opt-in elsewhere. Needs\n"
-              "# geometry_cache_mb.\n"
+              "# time on the Quest, where it is on by default, as on the Vision Pro;\n"
+              "# opt-in elsewhere. Needs geometry_cache_mb.\n"
               "# native_vertex_input = true\n"
               "# Dolphin-style custom textures. When enabled, the renderer indexes\n"
               "# texture_replacements/ next to this file at startup and substitutes\n"
@@ -2116,8 +2118,10 @@ inline bool GxThread() {
 }
 
 // The resident geometry cache (docs/quest-port.md): on by default on the Quest,
-// where it took a quarter off a race's GPU time; opt-in elsewhere, unmeasured.
-#if defined(__ANDROID__)
+// where it took a quarter off a race's GPU time, and on the Vision Pro, where it
+// halved the frames that missed visionOS's rendering deadline (docs/visionos-port.md);
+// opt-in elsewhere, unmeasured.
+#if defined(__ANDROID__) || defined(MKW_PLATFORM_VISIONOS)
 inline constexpr bool kResidentGeometryDefault = true;
 inline constexpr uint32_t kGeometryCacheMbDefault = 32u;
 #else

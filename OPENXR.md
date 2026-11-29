@@ -1392,7 +1392,7 @@ did (39 to 41.5 FPS).
 
 The geometry side has since been cut by the eye's last pass discarding its depth and stencil and by
 the resident geometry cache with native vertex input (`[video] deindex_vertices`, `geometry_cache_mb`,
-`native_vertex_input`, on by default on the Quest, opt-in on the PC): the course's and karts' display
+`native_vertex_input`, on by default on the Quest and the Vision Pro, opt-in on the PC): the course's and karts' display
 lists are resolved once into flat records in a GPU buffer and drawn through the vertex-input stage
 instead of decoded per vertex in the shader. At Luigi Circuit both eyes went from 6.7 to 4.6 ms and
 the frame's GPU time from 9.5 to 7.2 ms; `docs/quest-port.md` has the method and the per-step numbers.
@@ -1441,9 +1441,11 @@ measured). Before visionOS 26 the system's own quality applies. In a foveated sp
 window and the virtual screen are drawn at the drawables' full size as well.
 
 At the default quality each eye draws 1856x1792 pixels, 1.75 times the 1416x1344 of `render_scale`
-0.75 on a uniform layer. The frames that missed visionOS's rendering deadline went up with it, but a
-lap at the lowest quality missed as many, so the eye size is not what decides them
-(`docs/visionos-port.md`, "Known gaps").
+0.75 on a uniform layer. The frames that missed visionOS's rendering deadline went up with it at first,
+but a lap at the lowest quality missed as many, and the misses turned out to come from the frame
+schedule and the geometry's cost rather than from the eye size (`docs/visionos-port.md`, "GPU
+deadlines"). Since the frames start earlier and the geometry cache is on, a lap at the default quality
+missed 5.9 frames in 1000.
 
 Under a map Metal counts a pass's viewport and scissor rectangles in the logical screen's pixels,
 and gives a fragment its position (`[[position]]`) in physical pixels. A test pass on the device
@@ -1531,7 +1533,10 @@ When it is on, `console.log` receives lines tagged `[runtime] [xr-diag]`
   the longest render up to its submission. `cycles`, `long` and `longest` describe the game-frame
   cycles (over 5 ms is long), with the longest one's stages: `seal`, `permit` (waiting for the
   producer to begin its next frame), `prepare` and `encode`. `gx-lock-hold` is the longest a GX
-  drain held the renderer lock. All are wall times.
+  drain held the renderer lock. `sealed A to B ms from the boundary` gives the earliest and the
+  latest a game frame was sealed relative to the retrace boundary it belongs to (negative: before
+  it): the spread is what scene playback has to absorb, a third of a display period at 100 Hz and
+  half of one at 90 Hz. All are wall times.
 
   `camera-separated=true` confirms the frame used the published scene camera and the separate
   camera/object interpolation path. If false during a single-player race, include that in the

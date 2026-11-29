@@ -100,6 +100,15 @@ struct GpuDeadlines {
     std::atomic<int64_t> worstLateNanos{0};
     std::atomic<int64_t> leastSpareNanos{std::numeric_limits<int64_t>::max()};
     std::atomic<int64_t> longestSpanNanos{0};
+    // Sums over the frames, for means: the time left before the deadline (negative when late), the
+    // window visionOS allows (deadline minus optimal input time), and the frame's work (submission
+    // start to the GPU's end); with the shortest window and the longest work.
+    std::atomic<int64_t> spareSumNanos{0};
+    std::atomic<int64_t> windowSumNanos{0};
+    std::atomic<int64_t> shortestWindowNanos{std::numeric_limits<int64_t>::max()};
+    std::atomic<int64_t> workSumNanos{0};
+    std::atomic<int64_t> longestWorkNanos{0};
+    std::atomic<int64_t> leadNanos{0};
 };
 GpuDeadlines g_gpuDeadlines;
 int64_t g_gpuLogStartNanos = 0; // the pacing thread's
@@ -111,7 +120,8 @@ void AtomicKeep(std::atomic<int64_t>& target, int64_t value, Better better) noex
     }
 }
 
-void NoteGpuFrame(CFTimeInterval start, CFTimeInterval end, CFTimeInterval deadline) noexcept {
+void NoteGpuFrame(CFTimeInterval start, CFTimeInterval end, CFTimeInterval deadline, CFTimeInterval optimalInput,
+                  CFTimeInterval submissionStart) noexcept {
     auto& stats = g_gpuDeadlines;
     stats.frames.fetch_add(1, std::memory_order_relaxed);
     const int64_t past = SecondsToNanos(end - deadline);
@@ -122,6 +132,13 @@ void NoteGpuFrame(CFTimeInterval start, CFTimeInterval end, CFTimeInterval deadl
         AtomicKeep(stats.leastSpareNanos, -past, std::less<>());
     }
     AtomicKeep(stats.longestSpanNanos, SecondsToNanos(end - start), std::greater<>());
+    stats.spareSumNanos.fetch_add(-past, std::memory_order_relaxed);
+    const int64_t window = SecondsToNanos(deadline - optimalInput);
+    stats.windowSumNanos.fetch_add(window, std::memory_order_relaxed);
+    AtomicKeep(stats.shortestWindowNanos, window, std::less<>());
+    const int64_t work = SecondsToNanos(end - submissionStart);
+    stats.workSumNanos.fetch_add(work, std::memory_order_relaxed);
+    AtomicKeep(stats.longestWorkNanos, work, std::greater<>());
 }
 
 // Every 5 s while frames come late, every minute otherwise.
@@ -142,14 +159,37 @@ void LogGpuDeadlines() noexcept {
     const int64_t worst = stats.worstLateNanos.exchange(0, std::memory_order_relaxed);
     const int64_t spare = stats.leastSpareNanos.exchange(std::numeric_limits<int64_t>::max(), std::memory_order_relaxed);
     const int64_t span = stats.longestSpanNanos.exchange(0, std::memory_order_relaxed);
+    const int64_t spareSum = stats.spareSumNanos.exchange(0, std::memory_order_relaxed);
+    const int64_t windowSum = stats.windowSumNanos.exchange(0, std::memory_order_relaxed);
+    const int64_t shortestWindow =
+        stats.shortestWindowNanos.exchange(std::numeric_limits<int64_t>::max(), std::memory_order_relaxed);
+    const int64_t workSum = stats.workSumNanos.exchange(0, std::memory_order_relaxed);
+    const int64_t longestWork = stats.longestWorkNanos.exchange(0, std::memory_order_relaxed);
     if (frames == 0) {
         return;
     }
+    const auto ms = [](int64_t nanos) { return static_cast<double>(nanos) / 1e6; };
     Log("GPU %.1f s: %u frames, %u finished after their rendering deadline (worst %.2f ms past); closest on time "
-        "%.2f ms before it; longest composite %.2f ms",
-        static_cast<double>(elapsed) / 1e9, frames, late, static_cast<double>(worst) / 1e6,
-        spare == std::numeric_limits<int64_t>::max() ? 0.0 : static_cast<double>(spare) / 1e6,
-        static_cast<double>(span) / 1e6);
+        "%.2f ms before it, %.2f ms before it on average; longest composite %.2f ms | window from the optimal input "
+        "time to the deadline %.2f ms on average, %.2f ms at least; frames started %.2f ms before the optimal input "
+        "time and took %.2f ms on average to the GPU's end, %.2f ms at most",
+        static_cast<double>(elapsed) / 1e9, frames, late, ms(worst),
+        spare == std::numeric_limits<int64_t>::max() ? 0.0 : ms(spare), ms(spareSum / frames), ms(span),
+        ms(windowSum / frames), shortestWindow == std::numeric_limits<int64_t>::max() ? 0.0 : ms(shortestWindow),
+        ms(stats.leadNanos.load(std::memory_order_relaxed)), ms(workSum / frames), ms(longestWork));
+}
+
+// Nanoseconds as Mach absolute time ticks, the unit of cp_time_t.
+uint64_t NanosToMachTicks(int64_t nanos) noexcept {
+    static const mach_timebase_info_data_t timebase = [] {
+        mach_timebase_info_data_t info{};
+        mach_timebase_info(&info);
+        return info;
+    }();
+    if (nanos <= 0 || timebase.numer == 0) {
+        return 0;
+    }
+    return static_cast<uint64_t>(nanos) * timebase.denom / timebase.numer;
 }
 } // namespace
 
@@ -901,8 +941,18 @@ bool Compositor::BeginFrame() {
         return false;
     }
     cp_frame_end_update(frame);
-    // The compositor's own advice for when to sample the pose and start submitting.
-    cp_time_wait_until(cp_frame_timing_get_optimal_input_time(timing));
+    // The compositor's advice for when to sample the pose and start submitting is placed so that a
+    // frame of the usual length ends just at the rendering deadline: frames finished within a tenth of
+    // a millisecond of it whatever the eyes cost (2026-11-29), and any jitter in the eyes' encode or
+    // GPU time made one late, which the compositor then shows a refresh late. The frame starts a third
+    // of a display period earlier, which leaves that much margin, for that much more pose prediction.
+    const cp_time_t optimalInput = cp_frame_timing_get_optimal_input_time(timing);
+    const int64_t lead = m_periodNanos / 3;
+    const uint64_t leadTicks = NanosToMachTicks(lead);
+    g_gpuDeadlines.leadNanos.store(lead, std::memory_order_relaxed);
+    cp_time_wait_until(cp_time_t{optimalInput.cp_mach_abs_time > leadTicks ? optimalInput.cp_mach_abs_time - leadTicks
+                                                                           : optimalInput.cp_mach_abs_time});
+    m_submissionStartNanos = NowNanos();
     cp_frame_start_submission(frame);
     cp_drawable_t drawable = FirstDrawable(frame);
     std::lock_guard lock(m_mutex);
@@ -1055,9 +1105,12 @@ void Compositor::EndFrame(const std::vector<ComposedLayer>& layers, bool alphaBl
         // This buffer waits for the eyes Aurora rendered (DrawLayers' event waits), so its end is
         // when the whole frame is done on the GPU.
         const CFTimeInterval deadline = cp_time_to_cf_time_interval(cp_frame_timing_get_rendering_deadline(timing));
+        const CFTimeInterval optimalInput =
+            cp_time_to_cf_time_interval(cp_frame_timing_get_optimal_input_time(timing));
+        const CFTimeInterval submissionStart = static_cast<double>(m_submissionStartNanos) / 1e9;
         [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
             if (buffer.status == MTLCommandBufferStatusCompleted) {
-                NoteGpuFrame(buffer.GPUStartTime, buffer.GPUEndTime, deadline);
+                NoteGpuFrame(buffer.GPUStartTime, buffer.GPUEndTime, deadline, optimalInput, submissionStart);
             }
         }];
     }

@@ -73,7 +73,7 @@ the SDK is needed.
 | Instance, system, `xrEnumerateViewConfigurationViews` | The `cp_layer_renderer_t` the app hands over (`xr_visionos_set_layer_renderer`); eye sizes from the first drawable's view texture map, 1888 x 1792 until one is seen. A foveated layer's viewport is its rate map's logical screen (4493 x 3604), so there the eye is as large as the drawable's texture, which the layer allocates for its maximum render quality. |
 | Session states | `cp_layer_renderer_get_state`: paused → `READY`/`SYNCHRONIZED` (should-render off), running → `VISIBLE`, `FOCUSED`, invalidated → `STOPPING`, `EXITING`. |
 | `xrWaitFrame` | `cp_layer_renderer_query_next_frame` + `cp_frame_predict_timing`; the predicted display time is the frame's presentation time, the period its measured cadence (11.1 ms until measured). That time is the slot the compositor shows the frame in, about 27 ms after it is begun, so the Metal backend marks it exact and VR interpolation's scene playback follows its steps even for an image rendered late (`exact_display_times`; OPENXR.md, "Scene playback"). |
-| `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until(optimal_input_time)`, `cp_frame_start_submission`, the drawable, whose rate maps (a foveated layer) are kept for the writer's next eyes (`xr_visionos_view_rate_map`). On visionOS 26 and later a foveated layer's render quality is set here, from the render scale (`xr_visionos_set_render_scale`). |
+| `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until` a third of a display period before `optimal_input_time` (see "GPU deadlines" below), `cp_frame_start_submission`, the drawable, whose rate maps (a foveated layer) are kept for the writer's next eyes (`xr_visionos_view_rate_map`). On visionOS 26 and later a foveated layer's render quality is set here, from the render scale (`xr_visionos_set_render_scale`). |
 | `xrLocateViews` | `cp_view_get_transform` (device-from-view) composed with the ARKit device anchor at the display time; the FOV from `cp_drawable_compute_projection`, which the runtime turns back into its own projection. |
 | `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; on a foveated layer each view's pass goes through the drawable's rasterization rate map for that view's texture, with no scissor, and an eye image drawn through a map of its own is sampled through that map's decoder; `cp_drawable_encode_present`, `cp_frame_end_submission`. |
 | Swapchains | Triple-buffered `IOSurface`s with an `MTLTexture` each (`XrSwapchainImageMetalMKW` in `runtime/include/vr/visionos/xr_visionos.h`). The writer tags each eye image with the rate map it was drawn through, or none, before releasing it (`xr_visionos_swapchain_image_set_rate_map`). |
@@ -255,9 +255,17 @@ apply as on the desktop. Haptics are no-ops.
   `cp_frame_timing_get_rendering_deadline`, and the run log gets a
   `[mkw-visionos] GPU` line every 5 s while frames finish past it (every minute
   otherwise): frames, how many were late and by how much at worst, the closest
-  on-time finish and the longest composite. A late frame is shown a refresh
-  late, the previous image reprojected for the head alone, which none of the
-  pacing thread's timings show.
+  and the average on-time margin, the longest composite, the window visionOS
+  allows from the optimal input time to the deadline, how early frames started
+  and how long they took from the start of submission to the GPU's end. A late
+  frame is shown a refresh late, the previous image reprojected for the head
+  alone, which none of the pacing thread's timings show. The window is one
+  display period (10.00 ms at 100 Hz), fixed: waiting until the optimal input
+  time left frames 0.0 to 0.1 ms to spare whatever their GPU cost, so any jitter
+  made one late. The provider therefore starts each frame a third of a display
+  period early (`BeginFrame` in `xr_visionos_compositor.mm`), for that much more
+  pose prediction; frames then finished 5 to 6 ms before the deadline on
+  average.
 - **Two displays.** The headset owns the display only while the OpenXR session
   runs (`aurora_set_stereo_display_active`, from the integration's
   `SetSessionActive`); otherwise Aurora presents the plain mono image to the
@@ -770,8 +778,10 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   looks. The render scale moved the render quality live (0.25 gave 0.109 and
   eyes of 1536x1440). Late frames, per 1000: 7.3 with the foveated layer and
   uniform eyes at 75% (100 Hz), 17.2 with foveated eyes at the default quality
-  (100 Hz), and 31.7 at the lowest quality (a short lap, 100 Hz): the eye size
-  does not decide them ("Known gaps").
+  (100 Hz), 31.7 at the lowest quality (a short lap, 100 Hz), 10.8 once frames
+  started a third of a period early, 4.5 with the geometry cache on as well,
+  and 5.9 at the default quality again (a lap visionOS ran at 90 Hz). The
+  player found lurches rare in the last two.
 
 Not done: comfort tuning of the projection quad depth, the gesture thresholds,
 `render_scale`. Things to expect to tune first on hardware: the constant depth the
@@ -806,23 +816,29 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
 - One freeze after the Crown closed the space at the start of a race was seen
   once (frame-first pacing) and not again in 38 later round trips. The stall
   detector below reports where the threads wait if it recurs.
-- Immersive races lurch when the GPU finishes frames after visionOS's rendering
-  deadline: such a frame is shown a refresh late, the previous image reprojected
-  for the head alone, so the whole view lurches and head tracking does not, with
-  VR interpolation on or off. At render scale 99% and `resolution_multiplier` 2
-  (2026-11-29, a lap visionOS ran at 100 Hz) 1 to 4 frames a second were late, up
-  to 5.8 ms (once 9.7 ms), and the on-time ones finished 0.00-0.13 ms before the
-  deadline. At 75% and 1 (90 Hz) about one frame in 6 s was late, with up to
-  1.3 ms to spare, and the player no longer saw lurches. Which of the two
-  settings carries most of the cost is not measured. Foveated rendering is the
-  planned answer; until then the cure is a lower resolution. visionOS chooses
-  the refresh rate (CompositorServices offers a frame repeat count and a render
-  quality, no rate); at 100 Hz a frame has 10 ms instead of 11.1 and a 60 Hz game
-  fits worse (2-2-1 refreshes per frame without interpolation).
+- Immersive races still lurch now and then when a frame finishes after
+  visionOS's rendering deadline: such a frame is shown a refresh late, the
+  previous image reprojected for the head alone, so the whole view lurches and
+  head tracking does not. Since frames start a third of a period early and the
+  geometry cache is on, 4.5 to 5.9 frames in 1000 are late (2026-11-29, see
+  "Validation status"). What remains is a frame that takes 18 to 27 ms instead
+  of the usual 7.5 to 9, about once in 5 s, at any eye size; its cause is not
+  known (GPU timestamps, the app launched with `--fpslog`, would split it by
+  pass). Before those two changes, waiting until the optimal input time left
+  no margin at all: at render scale 99% and `resolution_multiplier` 2 (100 Hz)
+  1 to 4 frames a second were late, and only a lower resolution helped.
+  visionOS chooses the refresh rate (CompositorServices offers a frame repeat
+  count and a render quality, no rate); at 100 Hz a frame has 10 ms instead of
+  11.1 and a 60 Hz game fits worse (2-2-1 refreshes per frame without
+  interpolation).
 - VR interpolation leaves small steps of its own. On a 90 Hz display a 60 Hz
   game gives scene playback at most 2.8 ms of room for a late seal (1.7 ms at
-  100 Hz): in a lap every 4 to 5 s one image found the next game frame not yet
-  sealed and showed the newest held, 2.8 ms short (once 8.5 ms). Stalls of about
+  100 Hz). With the geometry cache on, game frames were sealed within 2.5 ms
+  of each other in a second on average, about 12.5 ms before their boundary,
+  and the scene stepped by 9.8 to 10.2 ms at 100 Hz; before it, steps of 8.3 and
+  11.7 ms alternated in many seconds. Earlier, in a lap every 4 to 5 s one
+  image found the next game frame not yet sealed and showed the newest held,
+  2.8 ms short (once 8.5 ms). Stalls of about
   10 ms in the pacing thread (`xrBeginFrame` up to 20 ms) or the frame worker
   (pickup up to 10 ms) come and go between runs; scene playback rides them out
   unless the late image sees a new seal. The game, GX, pacing and frame-worker
