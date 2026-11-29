@@ -116,6 +116,10 @@ struct PendingTarget {
   uint32_t physicalHeight = 0;
   // Set at encode: the eye was drawn through rateMap.
   bool rateMapped = false;
+  // The event value the frame's GPU work waits for (AuroraMetalStereoTarget::gateEvent), retained
+  // while pending.
+  void* gateEvent = nullptr;
+  uint64_t gateValue = 0;
 };
 
 class StereoBridge final {
@@ -195,6 +199,10 @@ public:
       if (rateMap != nullptr) {
         CFRetain(static_cast<CFTypeRef>(rateMap));
       }
+      void* gateEvent = target.gateValue != 0 ? target.gateEvent : nullptr;
+      if (gateEvent != nullptr) {
+        CFRetain(static_cast<CFTypeRef>(gateEvent));
+      }
       m_targets[index] = {
           .surface = static_cast<IOSurfaceRef>(target.ioSurface),
           .width = target.width,
@@ -207,6 +215,8 @@ public:
           .logicalHeight = rateMap != nullptr ? target.logicalHeight : 0u,
           .physicalWidth = rateMap != nullptr ? target.physicalWidth : 0u,
           .physicalHeight = rateMap != nullptr ? target.physicalHeight : 0u,
+          .gateEvent = gateEvent,
+          .gateValue = gateEvent != nullptr ? target.gateValue : 0u,
       };
       m_images[m_imageCount++] = index;
     };
@@ -381,6 +391,16 @@ private:
   }
 
   bool EncodeLocked(wgpu::CommandEncoder& encoder, const stereo::SinkFrame& frame) noexcept {
+    // The frame's commands are recorded into Dawn's pending Metal command buffer when it is
+    // submitted, after this: a wait encoded now holds back the whole frame, its eye passes included.
+    // Every target carries the same gate, so one wait does.
+    for (uint32_t n = 0; n < m_imageCount; ++n) {
+      const auto& target = m_targets[m_images[n]];
+      if (target.gateEvent != nullptr) {
+        webgpu::rrm::queue_wait(target.gateEvent, target.gateValue);
+        break;
+      }
+    }
     std::array<stereo::EyeImage, kMaxImages> sources{};
     std::array<Import*, kMaxImages> imports{};
     for (uint32_t n = 0; n < m_imageCount; ++n) {
@@ -586,6 +606,7 @@ private:
     for (auto& target : m_targets) {
       release_event(target.acquireEvent);
       release_event(target.rateMap);
+      release_event(target.gateEvent);
       target = {};
     }
     m_encodedImports = {};

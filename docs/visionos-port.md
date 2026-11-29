@@ -73,9 +73,9 @@ the SDK is needed.
 | Instance, system, `xrEnumerateViewConfigurationViews` | The `cp_layer_renderer_t` the app hands over (`xr_visionos_set_layer_renderer`); eye sizes from the first drawable's view texture map, 1888 x 1792 until one is seen. A foveated layer's viewport is its rate map's logical screen (4493 x 3604), so there the eye is as large as the drawable's texture, which the layer allocates for its maximum render quality. |
 | Session states | `cp_layer_renderer_get_state`: paused → `READY`/`SYNCHRONIZED` (should-render off), running → `VISIBLE`, `FOCUSED`, invalidated → `STOPPING`, `EXITING`. |
 | `xrWaitFrame` | `cp_layer_renderer_query_next_frame` + `cp_frame_predict_timing`; the predicted display time is the frame's presentation time, the period its measured cadence (11.1 ms until measured). That time is the slot the compositor shows the frame in, about 27 ms after it is begun, so the Metal backend marks it exact and VR interpolation's scene playback follows its steps even for an image rendered late (`exact_display_times`; OPENXR.md, "Scene playback"). |
-| `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until` a third of a display period before `optimal_input_time` (see "GPU deadlines" below), `cp_frame_start_submission`, the drawable, whose rate maps (a foveated layer) are kept for the writer's next eyes (`xr_visionos_view_rate_map`). On visionOS 26 and later a foveated layer's render quality is set here, from the render scale (`xr_visionos_set_render_scale`). |
+| `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until` a third of a display period before `optimal_input_time`, or more while frames miss (see "GPU deadlines" below), `cp_frame_start_submission`, the drawable, whose rate maps (a foveated layer) are kept for the writer's next eyes (`xr_visionos_view_rate_map`). On visionOS 26 and later a foveated layer's render quality is set here, from the render scale (`xr_visionos_set_render_scale`). |
 | `xrLocateViews` | `cp_view_get_transform` (device-from-view) composed with the ARKit device anchor at the display time; the FOV from `cp_drawable_compute_projection`, which the runtime turns back into its own projection. |
-| `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; on a foveated layer each view's pass goes through the drawable's rasterization rate map for that view's texture, with no scissor, and an eye image drawn through a map of its own is sampled through that map's decoder; `cp_drawable_encode_present`, `cp_frame_end_submission`. |
+| `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; on a foveated layer each view's pass goes through the drawable's rasterization rate map for that view's texture, with no scissor, and an eye image drawn through a map of its own is sampled through that map's decoder; the composite's end signals an event that the writer's next eyes wait for on the GPU (`xr_visionos_last_composite_fence`); `cp_drawable_encode_present`, `cp_frame_end_submission`. |
 | Swapchains | Triple-buffered `IOSurface`s with an `MTLTexture` each (`XrSwapchainImageMetalMKW` in `runtime/include/vr/visionos/xr_visionos.h`). The writer tags each eye image with the rate map it was drawn through, or none, before releasing it (`xr_visionos_swapchain_image_set_rate_map`). |
 | Reference spaces | `LOCAL` and `STAGE` are the ARKit world origin, `VIEW` the device anchor. |
 | Actions | `xr_visionos_input.mm`: hand-tracking gestures. |
@@ -264,8 +264,20 @@ apply as on the desktop. Haptics are no-ops.
   time left frames 0.0 to 0.1 ms to spare whatever their GPU cost, so any jitter
   made one late. The provider therefore starts each frame a third of a display
   period early (`BeginFrame` in `xr_visionos_compositor.mm`), for that much more
-  pose prediction; frames then finished 5 to 6 ms before the deadline on
-  average.
+  pose prediction, and earlier still while frames keep missing: a late frame
+  adds 0.75 ms and one within 0.3 ms of its deadline 0.25 ms, which leak away at
+  about 0.6 ms a minute, up to a whole period; a frame more than half a period
+  late is a stall no lead covers and adds nothing. In races the lead settled at
+  5.8 to 7.4 ms. A headset image's eyes usually take about 6 ms of GPU and now
+  and then 9 to 10; a composite that then shared the GPU with the next frame's
+  eyes took 5 to 7 ms instead of 1. So the eyes wait on the GPU for the
+  previous composite (`AuroraMetalStereoTarget::gateEvent`, a queue wait in
+  Aurora's Metal Dawn patch; Dawn's own fences only hold back the copy into the
+  shared surface), which costs nothing when that composite is long done. With
+  `--fpslog` (`MKW_FPSLOG=1`) the provider also logs each window's slowest frame
+  from its start: when the composite was committed, when Aurora's eyes were
+  done on the GPU (a listener on their release events), when the composite ran
+  and where the deadline was.
 - **Two displays.** The headset owns the display only while the OpenXR session
   runs (`aurora_set_stereo_display_active`, from the integration's
   `SetSessionActive`); otherwise Aurora presents the plain mono image to the
@@ -591,7 +603,8 @@ with the Mac) for signing.
 2. **Build Dawn for the visionOS SDK** (once, cached under
    `.scratch/visionos-dawn/`; compiles all of Dawn and Tint, Metal only). The
    script applies Aurora's Metal patch first (`aurora-main/patches/dawn/apply_metal.py`,
-   the rate maps of foveated eyes), restoring the files it edits from the
+   the rate maps of foveated eyes and a queue wait on a shared event),
+   restoring the files it edits from the
    source archive so an older patch never stays underneath; the patch's
    sources are part of the cache key, and `aurora-dawn.json` records its ABI
    version (`AuroraRrmAbi`), which `AuroraDawnProvider.cmake` turns into
@@ -664,8 +677,9 @@ Done on an Apple Silicon Mac with Xcode 27 (visionOS 27 SDK):
 - `visionos/Build-VisionOSDawn.sh` builds the pinned Dawn revision for
   `CMAKE_SYSTEM_NAME=visionOS` with Aurora's Metal patch (Metal only, 19 MB
   static archive, Mach-O platform `xros`, `SharedTextureMemoryIOSurface`
-  present, `AuroraDawnRrmBind` and `AuroraDawnRrmVersion` exported); the patch
-  applies to pristine files and a second run changes nothing.
+  present, `AuroraDawnRrmBind`, `AuroraDawnRrmVersion` and
+  `AuroraDawnMetalQueueWaitForEvent` exported); the patch applies to pristine
+  files and a second run changes nothing.
 - `cmake -S runtime -G Xcode -DCMAKE_SYSTEM_NAME=visionOS ...` with that
   package configures (`MKW_BUILD_PRODUCTS=OFF`, no translation at hand), and
   `aurora_core` (including `metal_interop.cpp`, `gpu.cpp`, `MetalBinding.mm`,
@@ -782,6 +796,12 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   started a third of a period early, 4.5 with the geometry cache on as well,
   and 5.9 at the default quality again (a lap visionOS ran at 90 Hz). The
   player found lurches rare in the last two.
+- Frame pacing in races at the default quality, `--fpslog` sessions
+  (2026-11-29): 3.5 late frames in 1000 with the fixed lead (538 s, mostly
+  90 Hz), 3.0 once the eyes waited for the previous composite (239 s, mostly
+  100 Hz; the late ones now missed by 0.1 to 0.9 ms instead of 6 to 7), and 0.2
+  with the adaptive lead as well (8 in 431 s, with minutes at a time without
+  one). The player noticed no lurch in that last session.
 
 Not done: comfort tuning of the projection quad depth, the gesture thresholds,
 `render_scale`. Things to expect to tune first on hardware: the constant depth the
@@ -816,17 +836,20 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
 - One freeze after the Crown closed the space at the start of a race was seen
   once (frame-first pacing) and not again in 38 later round trips. The stall
   detector below reports where the threads wait if it recurs.
-- Immersive races still lurch now and then when a frame finishes after
-  visionOS's rendering deadline: such a frame is shown a refresh late, the
-  previous image reprojected for the head alone, so the whole view lurches and
-  head tracking does not. Since frames start a third of a period early and the
-  geometry cache is on, 4.5 to 5.9 frames in 1000 are late (2026-11-29, see
-  "Validation status"). What remains is a frame that takes 18 to 27 ms instead
-  of the usual 7.5 to 9, about once in 5 s, at any eye size; its cause is not
-  known (GPU timestamps, the app launched with `--fpslog`, would split it by
-  pass). Before those two changes, waiting until the optimal input time left
-  no margin at all: at render scale 99% and `resolution_multiplier` 2 (100 Hz)
-  1 to 4 frames a second were late, and only a lower resolution helped.
+- A frame that finishes after visionOS's rendering deadline is shown a
+  refresh late, the previous image reprojected for the head alone, so the whole
+  view lurches and head tracking does not. With the adaptive lead and the
+  composite gate (see "GPU deadlines") 0.2 frames in 1000 were late in races
+  (2026-11-29, "Validation status"); a stall of more than half a period, such
+  as a shader compile, still makes one. Why a headset image's eyes now and then
+  take 9 to 10 ms of GPU instead of 6 is not known: their passes run slower,
+  without gaps, which looks like the GPU being shared, perhaps with visionOS's
+  own work. Instruments' Metal System Trace, which would show that, did not
+  attach to the headset over the network ("waiting for device to boot"). The
+  lead costs up to a period more pose prediction. Before these changes,
+  waiting until the optimal input time left no margin at all: at render scale
+  99% and `resolution_multiplier` 2 (100 Hz) 1 to 4 frames a second were late,
+  and only a lower resolution helped.
   visionOS chooses the refresh rate (CompositorServices offers a frame repeat
   count and a render quality, no rate); at 100 Hz a frame has 10 ms instead of
   11.1 and a 60 Hz game fits worse (2-2-1 refreshes per frame without

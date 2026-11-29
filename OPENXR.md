@@ -1445,7 +1445,8 @@ At the default quality each eye draws 1856x1792 pixels, 1.75 times the 1416x1344
 but a lap at the lowest quality missed as many, and the misses turned out to come from the frame
 schedule and the geometry's cost rather than from the eye size (`docs/visionos-port.md`, "GPU
 deadlines"). Since the frames start earlier and the geometry cache is on, a lap at the default quality
-missed 5.9 frames in 1000.
+missed 5.9 frames in 1000, and 0.2 once the next eyes waited for each composite and the frame start
+followed the misses.
 
 Under a map Metal counts a pass's viewport and scissor rectangles in the logical screen's pixels,
 and gives a fragment its position (`[[position]]`) in physical pixels. A test pass on the device

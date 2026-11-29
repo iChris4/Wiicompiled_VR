@@ -26,8 +26,12 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <utility>
 
 namespace mkw::vr::visionos {
 
@@ -120,11 +124,44 @@ void AtomicKeep(std::atomic<int64_t>& target, int64_t value, Better better) noex
     }
 }
 
+// How long before the optimal input time a frame starts (BeginFrame), beyond the third of a display
+// period every frame gets. The eyes' GPU time and the worker's pickup jitter by a few milliseconds
+// (9 to 10 ms of GPU for a headset image that usually takes 6, a pickup behind a game frame's encode),
+// which at 100 Hz is more than that third leaves. So the lead follows the frames: a frame that
+// misses its deadline, or comes within kLeadNearMiss of it, adds a step, and it leaks away at
+// kLeadLeakPerSecond while frames have room. A miss by more than half a period is a stall (loading,
+// a shader compile), which no lead covers, and adds nothing. BeginFrame caps the lead at one period,
+// where a frame starts as soon as the one before it has ended.
+constexpr int64_t kLeadMissStep = 750'000;
+constexpr int64_t kLeadNearMiss = 300'000;
+constexpr int64_t kLeadNearMissStep = 250'000;
+constexpr int64_t kLeadLeakPerSecond = 10'000;
+constexpr int64_t kLeadExtraMax = 12'000'000;
+std::atomic<int64_t> g_leadExtraNanos{0};
+
+void AdjustFrameLead(int64_t past, int64_t period) noexcept {
+    int64_t step = 0;
+    if (past > 0 && past < period / 2) {
+        step = kLeadMissStep;
+    } else if (past <= 0 && -past < kLeadNearMiss) {
+        step = kLeadNearMissStep;
+    }
+    if (step == 0) {
+        return;
+    }
+    int64_t current = g_leadExtraNanos.load(std::memory_order_relaxed);
+    while (!g_leadExtraNanos.compare_exchange_weak(current, std::min(current + step, kLeadExtraMax),
+                                                   std::memory_order_relaxed)) {
+    }
+}
+
 void NoteGpuFrame(CFTimeInterval start, CFTimeInterval end, CFTimeInterval deadline, CFTimeInterval optimalInput,
                   CFTimeInterval submissionStart) noexcept {
     auto& stats = g_gpuDeadlines;
     stats.frames.fetch_add(1, std::memory_order_relaxed);
     const int64_t past = SecondsToNanos(end - deadline);
+    // The window from the optimal input time to the deadline is one display period.
+    AdjustFrameLead(past, SecondsToNanos(deadline - optimalInput));
     if (past > 0) {
         stats.late.fetch_add(1, std::memory_order_relaxed);
         AtomicKeep(stats.worstLateNanos, past, std::greater<>());
@@ -139,6 +176,71 @@ void NoteGpuFrame(CFTimeInterval start, CFTimeInterval end, CFTimeInterval deadl
     const int64_t work = SecondsToNanos(end - submissionStart);
     stats.workSumNanos.fetch_add(work, std::memory_order_relaxed);
     AtomicKeep(stats.longestWorkNanos, work, std::greater<>());
+}
+
+// --fpslog (MKW_FPSLOG=1, GameStorage.swift): each frame's times, so the GPU line can say where its
+// slowest frame lost them. On the NowNanos clock. The composite's completion handler and a listener
+// on each eye image's release event (Aurora's copy into it done on the GPU) fill them in; the last
+// of them to run records the frame.
+struct FrameProbe {
+    int64_t submissionStart = 0;
+    int64_t committed = 0;
+    int64_t deadline = 0;
+    std::atomic<int64_t> eyesDone{0};
+    std::atomic<int64_t> gpuStart{0};
+    std::atomic<int64_t> gpuEnd{0};
+    std::atomic<int> pending{0};
+};
+// The window's slowest frame, its times after its submission started.
+struct SlowestFrame {
+    int64_t work = 0;
+    int64_t committed = 0;
+    int64_t eyesDone = 0;
+    int64_t gpuStart = 0;
+    int64_t deadline = 0;
+};
+std::mutex g_slowestFrameMutex;
+SlowestFrame g_slowestFrame;
+
+bool FrameProbesEnabled() noexcept {
+    static const bool enabled = [] {
+        const char* value = std::getenv("MKW_FPSLOG");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
+
+MTLSharedEventListener* FrameProbeListener() {
+    static MTLSharedEventListener* listener = [] {
+        dispatch_queue_attr_t attributes =
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        return [[MTLSharedEventListener alloc]
+            initWithDispatchQueue:dispatch_queue_create("org.wiicompiled.frame-probe", attributes)];
+    }();
+    return listener;
+}
+
+void FinishFrameProbe(const std::shared_ptr<FrameProbe>& probe) noexcept {
+    if (probe->pending.fetch_sub(1) != 1) {
+        return;
+    }
+    const int64_t gpuEnd = probe->gpuEnd.load();
+    if (gpuEnd == 0) {
+        return; // the composite failed
+    }
+    const int64_t start = probe->submissionStart;
+    const int64_t work = gpuEnd - start;
+    std::lock_guard lock(g_slowestFrameMutex);
+    if (work > g_slowestFrame.work) {
+        const int64_t eyesDone = probe->eyesDone.load();
+        g_slowestFrame = {
+            .work = work,
+            .committed = probe->committed - start,
+            .eyesDone = eyesDone != 0 ? eyesDone - start : 0,
+            .gpuStart = probe->gpuStart.load() - start,
+            .deadline = probe->deadline - start,
+        };
+    }
 }
 
 // Every 5 s while frames come late, every minute otherwise.
@@ -169,6 +271,19 @@ void LogGpuDeadlines() noexcept {
         return;
     }
     const auto ms = [](int64_t nanos) { return static_cast<double>(nanos) / 1e6; };
+    if (FrameProbesEnabled()) {
+        SlowestFrame slowest;
+        {
+            std::lock_guard lock(g_slowestFrameMutex);
+            slowest = std::exchange(g_slowestFrame, SlowestFrame{});
+        }
+        if (slowest.work > 0) {
+            Log("GPU slowest frame %.2f ms from its start: composite committed at %.2f ms, eyes done on the GPU at "
+                "%.2f ms, composite on the GPU from %.2f ms, deadline at %.2f ms",
+                ms(slowest.work), ms(slowest.committed), ms(slowest.eyesDone), ms(slowest.gpuStart),
+                ms(slowest.deadline));
+        }
+    }
     Log("GPU %.1f s: %u frames, %u finished after their rendering deadline (worst %.2f ms past); closest on time "
         "%.2f ms before it, %.2f ms before it on average; longest composite %.2f ms | window from the optimal input "
         "time to the deadline %.2f ms on average, %.2f ms at least; frames started %.2f ms before the optimal input "
@@ -512,6 +627,8 @@ bool Compositor::EnsureMetal() {
     }
     m_queue = [m_device newCommandQueue];
     m_queue.label = @"WiiCompiled compositor";
+    m_compositeEvent = [m_device newSharedEvent];
+    m_compositeEvent.label = @"WiiCompiled composite done";
     MTLSamplerDescriptor* sampler = [MTLSamplerDescriptor new];
     sampler.minFilter = MTLSamplerMinMagFilterLinear;
     sampler.magFilter = MTLSamplerMinMagFilterLinear;
@@ -945,9 +1062,15 @@ bool Compositor::BeginFrame() {
     // frame of the usual length ends just at the rendering deadline: frames finished within a tenth of
     // a millisecond of it whatever the eyes cost (2026-11-29), and any jitter in the eyes' encode or
     // GPU time made one late, which the compositor then shows a refresh late. The frame starts a third
-    // of a display period earlier, which leaves that much margin, for that much more pose prediction.
+    // of a display period earlier, which leaves that much margin, for that much more pose prediction,
+    // and earlier still while frames keep missing (g_leadExtraNanos), up to a whole period.
     const cp_time_t optimalInput = cp_frame_timing_get_optimal_input_time(timing);
-    const int64_t lead = m_periodNanos / 3;
+    const int64_t leak = std::max<int64_t>(kLeadLeakPerSecond * m_periodNanos / 1'000'000'000, 1);
+    int64_t extra = g_leadExtraNanos.load(std::memory_order_relaxed);
+    while (extra > 0 && !g_leadExtraNanos.compare_exchange_weak(extra, std::max<int64_t>(extra - leak, 0),
+                                                                std::memory_order_relaxed)) {
+    }
+    const int64_t lead = std::min(m_periodNanos / 3 + extra, m_periodNanos);
     const uint64_t leadTicks = NanosToMachTicks(lead);
     g_gpuDeadlines.leadNanos.store(lead, std::memory_order_relaxed);
     cp_time_wait_until(cp_time_t{optimalInput.cp_mach_abs_time > leadTicks ? optimalInput.cp_mach_abs_time - leadTicks
@@ -1100,6 +1223,20 @@ void Compositor::EndFrame(const std::vector<ComposedLayer>& layers, bool alphaBl
     id<MTLCommandBuffer> commandBuffer = [m_queue commandBuffer];
     commandBuffer.label = @"WiiCompiled frame";
     DrawLayers(drawable, commandBuffer, layers, alphaBlend, worldFromDevice);
+    // The writer's next eyes wait on the GPU for this (xr_visionos_last_composite_fence): a
+    // composite sharing the GPU with them, after eyes that ran late, took 5 to 7 ms instead of 1
+    // and missed its deadline by that much. Should the buffer fail, its completion releases the
+    // value from the CPU, so no waiter is held for good.
+    const uint64_t compositeSerial = ++m_compositeSerial;
+    id<MTLSharedEvent> compositeEvent = m_compositeEvent;
+    if (compositeEvent != nil) {
+        [commandBuffer encodeSignalEvent:compositeEvent value:compositeSerial];
+        [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+            if (compositeEvent.signaledValue < compositeSerial) {
+                compositeEvent.signaledValue = compositeSerial;
+            }
+        }];
+    }
     cp_drawable_encode_present(drawable, commandBuffer);
     if (timing != nullptr) {
         // This buffer waits for the eyes Aurora rendered (DrawLayers' event waits), so its end is
@@ -1108,13 +1245,57 @@ void Compositor::EndFrame(const std::vector<ComposedLayer>& layers, bool alphaBl
         const CFTimeInterval optimalInput =
             cp_time_to_cf_time_interval(cp_frame_timing_get_optimal_input_time(timing));
         const CFTimeInterval submissionStart = static_cast<double>(m_submissionStartNanos) / 1e9;
+        std::shared_ptr<FrameProbe> probe;
+        if (FrameProbesEnabled()) {
+            probe = std::make_shared<FrameProbe>();
+            probe->submissionStart = m_submissionStartNanos;
+            probe->deadline = CpTimeToNanos(cp_frame_timing_get_rendering_deadline(timing));
+            int events = 0;
+            for (const ComposedLayer& layer : layers) {
+                if (layer.kind == ComposedLayer::Kind::Projection) {
+                    for (const ComposedLayer::Image& image : layer.images) {
+                        events += image.writeEvent != nil ? 1 : 0;
+                    }
+                }
+            }
+            probe->pending.store(events + 1);
+            for (const ComposedLayer& layer : layers) {
+                if (layer.kind != ComposedLayer::Kind::Projection) {
+                    continue;
+                }
+                for (const ComposedLayer::Image& image : layer.images) {
+                    if (image.writeEvent == nil) {
+                        continue;
+                    }
+                    [image.writeEvent notifyListener:FrameProbeListener()
+                                             atValue:image.writeValue
+                                               block:^(id<MTLSharedEvent>, uint64_t) {
+                                                   AtomicKeep(probe->eyesDone, NowNanos(), std::greater<>());
+                                                   FinishFrameProbe(probe);
+                                               }];
+                }
+            }
+        }
         [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
             if (buffer.status == MTLCommandBufferStatusCompleted) {
                 NoteGpuFrame(buffer.GPUStartTime, buffer.GPUEndTime, deadline, optimalInput, submissionStart);
+                if (probe) {
+                    probe->gpuStart.store(SecondsToNanos(buffer.GPUStartTime));
+                    probe->gpuEnd.store(SecondsToNanos(buffer.GPUEndTime));
+                }
+            }
+            if (probe) {
+                FinishFrameProbe(probe);
             }
         }];
+        if (probe) {
+            probe->committed = NowNanos();
+        }
     }
     [commandBuffer commit];
+    if (compositeEvent != nil) {
+        m_compositeCommitted.store(compositeSerial);
+    }
     LogGpuDeadlines();
     cp_frame_end_submission(frame);
 }

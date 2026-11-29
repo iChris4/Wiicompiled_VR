@@ -3,6 +3,8 @@
 - Rasterization rate maps (aurora_rrm.inc): Aurora's foveated eye render passes are drawn through
   the map CompositorServices hands out with each frame, with their viewports and scissors in the
   map's logical screen. Used by visionos/Build-VisionOSDawn.sh.
+- A queue wait on a shared event (the same file): Aurora's headset eyes wait on the GPU for the
+  compositor's previous composite.
 
 The Vulkan patches (apply.py) are separate, so the Quest's Dawn package does not change with this
 one. Every edit is anchored on Dawn source text, asserts that the anchor exists, and is skipped

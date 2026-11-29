@@ -89,6 +89,12 @@ XrResult xr_visionos_swapchain_image_set_release_fence(XrSwapchain swapchain, ui
 XrResult xr_visionos_view_rate_map(XrSession session, uint32_t view, void** map, uint32_t* logical_width,
                                    uint32_t* logical_height, uint32_t* physical_width, uint32_t* physical_height);
 
+// The MTLSharedEvent the end of every composite signals, and the value of the
+// newest one committed: the writer's next eyes wait for it on the GPU, so they
+// never share the GPU with that composite. `*event` is borrowed (the provider
+// keeps it for the process); NULL and 0 before the first composite.
+XrResult xr_visionos_last_composite_fence(void** event, uint64_t* value);
+
 // Whether the session's drawables come with rate maps, as the newest one did.
 XrResult xr_visionos_session_foveated(XrSession session, bool* foveated);
 

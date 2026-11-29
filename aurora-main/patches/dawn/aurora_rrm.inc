@@ -14,7 +14,9 @@
 #include "aurora_dawn_rrm_abi.h"
 #include "src/dawn/native/aurora_rrm.h"
 #include "src/dawn/native/metal/aurora_rrm_metal.h"
+#include "src/dawn/native/metal/CommandRecordingContext.h"
 #include "src/dawn/native/metal/DeviceMTL.h"
+#include "src/dawn/native/metal/QueueMTL.h"
 #include "src/dawn/native/Texture.h"
 #include "absl/container/flat_hash_map.h"
 #include <mutex>
@@ -107,6 +109,23 @@ extern "C" DAWN_NATIVE_EXPORT int AuroraDawnRrmBind(void* deviceHandle, void* vi
     }
     auroraRrmBindings[device][view] = AuroraRrmViewBinding{
         Ref<TextureViewBase>(view), AcquireRef(new AuroraRrmBinding(map, logicalWidth, logicalHeight))};
+    return 1;
+}
+
+// Aurora's headset eyes wait on the GPU for the compositor's previous composite, which otherwise
+// shares the GPU with them and stretches past its deadline when they run late. The pending command
+// buffer is the one the next submission records into, so the wait precedes all of its commands; a
+// passive use leaves the submission to Aurora.
+extern "C" DAWN_NATIVE_EXPORT int AuroraDawnMetalQueueWaitForEvent(void* deviceHandle, void* eventHandle,
+                                                                    uint64_t value) {
+    DeviceBase* device = FromAPI(static_cast<WGPUDevice>(deviceHandle));
+    id<MTLSharedEvent> event = (__bridge id<MTLSharedEvent>)eventHandle;
+    if (device == nullptr || event == nil) return 0;
+    auto guard = device->GetGuard();
+    if (device->IsLost()) return 0;
+    ToBackend(device->GetQueue())
+        ->GetPendingCommandContext(Queue::SubmitMode::Passive)
+        ->WaitForSharedEvent(event, value);
     return 1;
 }
 }  // namespace dawn::native::metal

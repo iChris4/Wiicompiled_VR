@@ -54,6 +54,19 @@ bool bind(const wgpu::TextureView& view, void* map, uint32_t logicalWidth, uint3
 #endif
 }
 
+bool queue_wait(void* event, uint64_t value) noexcept {
+#ifdef AURORA_RRM_SUPPORTED
+  if (!available() || event == nullptr) {
+    return false;
+  }
+  return AuroraDawnMetalQueueWaitForEvent(g_device.Get(), event, value) != 0;
+#else
+  (void)event;
+  (void)value;
+  return false;
+#endif
+}
+
 void* retain(void* map) noexcept {
 #if defined(__APPLE__)
   if (map != nullptr) {

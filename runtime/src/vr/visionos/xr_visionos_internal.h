@@ -201,6 +201,10 @@ public:
     id<MTLRasterizationRateMap> NewestRateMap(size_t view);
     // Whether this space's drawables come with rate maps, as the newest one did.
     bool Foveated();
+    // The event the end of every composite signals, with the newest committed composite's value
+    // (xr_visionos_last_composite_fence); nil and 0 before the first.
+    id<MTLSharedEvent> CompositeEvent() const noexcept { return m_compositeEvent; }
+    uint64_t LastCompositeValue() const noexcept { return m_compositeCommitted.load(); }
     // xr_visionos_set_default_render_quality / xr_visionos_set_render_scale.
     void SetDefaultRenderQuality(float quality) noexcept { m_defaultRenderQuality.store(quality); }
     void SetRenderScale(float scale) noexcept { m_renderScale.store(scale); }
@@ -241,6 +245,10 @@ private:
 
     id<MTLDevice> m_device = nil;
     id<MTLCommandQueue> m_queue = nil;
+    // Signalled at the end of each composite with its serial; the newest committed serial.
+    id<MTLSharedEvent> m_compositeEvent = nil;
+    uint64_t m_compositeSerial = 0;
+    std::atomic<uint64_t> m_compositeCommitted{0};
     id<MTLRenderPipelineState> m_opaquePipeline = nil;
     id<MTLRenderPipelineState> m_blendPipeline = nil;
     // The same for images drawn through a rate map, sampled through its decoder.

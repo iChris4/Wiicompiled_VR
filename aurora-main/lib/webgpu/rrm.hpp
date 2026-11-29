@@ -21,6 +21,10 @@ bool available() noexcept;
 // is then unbound).
 bool bind(const wgpu::TextureView& view, void* map, uint32_t logicalWidth, uint32_t logicalHeight) noexcept;
 
+// The next queue submission's GPU work waits until `event` (an id<MTLSharedEvent>) reaches `value`.
+// False without the patch's queue wait, or when Dawn refused it.
+bool queue_wait(void* event, uint64_t value) noexcept;
+
 // CoreFoundation's retain and release of a map; nothing elsewhere than on Apple platforms.
 void* retain(void* map) noexcept;
 void release(void* map) noexcept;

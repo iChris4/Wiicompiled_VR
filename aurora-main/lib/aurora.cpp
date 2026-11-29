@@ -2614,6 +2614,9 @@ void run_retained_stereo_frame(gfx::SealedFrame& sealedFrame) noexcept {
   auto encoder = g_device.CreateCommandEncoder();
   if (!gfx::prepare_late_stereo_replay(sealedFrame, encoder, replay, weight))
     return;
+  // With --fpslog the headset images are timed like the game frames: the eye passes, so one that
+  // finishes late shows whether its passes ran slowly or started late.
+  gfx::gpu_timing_begin_frame();
   if (replay.multiview) {
     gfx::render_stereo_eyes_multiview(sealedFrame, encoder, replay, false);
   }
@@ -2627,11 +2630,13 @@ void run_retained_stereo_frame(gfx::SealedFrame& sealedFrame) noexcept {
   }
   const auto sink =
       run_stereo_sink(encoder, input->frameToken, g_retainedStereo.logicalFrame, input->mode, &replay);
+  gfx::gpu_timing_end_frame(encoder);
   const auto buffer = encoder.Finish();
   std::lock_guard submitLock(g_queueSubmitMutex);
   g_queue.Submit(1, &buffer);
   if (sink && sink->submitted)
     sink->submitted(sink->frame, sink->userdata);
+  gfx::gpu_timing_after_submit();
   auto& timings = g_workerTimings;
   const uint64_t lockWait = locked - lockRequested;
   ++timings.images;

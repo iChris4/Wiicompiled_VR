@@ -75,6 +75,13 @@ typedef struct {
  * patch then renders that eye in the logical screen's pixels through the map,
  * into the top-left physical size of the surface, and says so in the eye's
  * release (rateMapped). Otherwise the eye is uniform as usual.
+ *
+ * gateEvent/gateValue (NULL/0 for none, borrowed like the acquire event): an
+ * id<MTLSharedEvent> value the frame's GPU work waits for before any of it runs,
+ * not only before the copy into the surface as the acquire fence does. The host
+ * passes the compositor's previous composite, so that composite never shares the
+ * GPU with this frame's eyes. It needs Aurora's Metal Dawn patch; without it the
+ * gate is ignored.
  */
 typedef struct {
   void* ioSurface;
@@ -88,6 +95,8 @@ typedef struct {
   uint32_t logicalHeight;
   uint32_t physicalWidth;
   uint32_t physicalHeight;
+  void* gateEvent;
+  uint64_t gateValue;
 } AuroraMetalStereoTarget;
 
 /**

@@ -2813,6 +2813,10 @@ std::mutex g_gpuTimingMutex;
 std::array<uint64_t, static_cast<size_t>(GpuTimingCategory::Count)> g_gpuTimingTotalsNs{};
 uint64_t g_gpuTimingSpanNs = 0;
 uint32_t g_gpuTimingFrames = 0;
+// The window's longest frame (passes span) and its categories: one slow frame in a few seconds
+// does not show in the averages.
+uint64_t g_gpuTimingLongestSpanNs = 0;
+std::array<uint64_t, static_cast<size_t>(GpuTimingCategory::Count)> g_gpuTimingLongestNs{};
 uint32_t g_gpuTimingSkipped = 0;
 
 bool gpu_timing_create_slots() {
@@ -2935,6 +2939,7 @@ void gpu_timing_after_submit() noexcept {
         if (stamps != nullptr) {
           uint64_t first = UINT64_MAX;
           uint64_t last = 0;
+          std::array<uint64_t, static_cast<size_t>(GpuTimingCategory::Count)> frame{};
           for (uint32_t i = 0; i < pairs; ++i) {
             const uint64_t begin = stamps[2 * i];
             const uint64_t end = stamps[2 * i + 1];
@@ -2942,11 +2947,16 @@ void gpu_timing_after_submit() noexcept {
               continue;
             }
             g_gpuTimingTotalsNs[static_cast<size_t>(slot.categories[i])] += end - begin;
+            frame[static_cast<size_t>(slot.categories[i])] += end - begin;
             first = std::min(first, begin);
             last = std::max(last, end);
           }
           if (last > first) {
             g_gpuTimingSpanNs += last - first;
+            if (last - first > g_gpuTimingLongestSpanNs) {
+              g_gpuTimingLongestSpanNs = last - first;
+              g_gpuTimingLongestNs = frame;
+            }
           }
           ++g_gpuTimingFrames;
         }
@@ -2977,6 +2987,12 @@ std::string gpu_timing_report() {
     }
     const uint64_t between = g_gpuTimingSpanNs > sum ? g_gpuTimingSpanNs - sum : 0;
     text += fmt::format(" between-passes={:.2f}", static_cast<double>(between) / 1e6 / frames);
+    text += fmt::format(" | longest frame passes-span={:.2f}", static_cast<double>(g_gpuTimingLongestSpanNs) / 1e6);
+    for (size_t i = 0; i < kNames.size(); ++i) {
+      if (g_gpuTimingLongestNs[i] != 0) {
+        text += fmt::format(" {}={:.2f}", kNames[i], static_cast<double>(g_gpuTimingLongestNs[i]) / 1e6);
+      }
+    }
   }
   if (g_gpuTimingSkipped != 0) {
     text += fmt::format(" (untimed frames: {})", g_gpuTimingSkipped);
@@ -2984,6 +3000,8 @@ std::string gpu_timing_report() {
   g_gpuTimingTotalsNs.fill(0);
   g_gpuTimingSpanNs = 0;
   g_gpuTimingFrames = 0;
+  g_gpuTimingLongestSpanNs = 0;
+  g_gpuTimingLongestNs.fill(0);
   g_gpuTimingSkipped = 0;
   return text;
 }

@@ -259,6 +259,8 @@ public:
                 !frame.presentation.immersive_window) {
                 AttachRateMap(eye, swapchain, targets[eye]);
             }
+            // This frame's GPU work waits for the previous composite (xr_visionos_last_composite_fence).
+            xr_visionos_last_composite_fence(&targets[eye].gateEvent, &targets[eye].gateValue);
         }
         AuroraMetalStereoTarget panel_target{};
         const bool panel = frame.presentation.panel.requested && EnsurePanelSwapchains();

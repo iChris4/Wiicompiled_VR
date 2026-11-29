@@ -366,6 +366,18 @@ XrResult xr_visionos_session_foveated(XrSession session, bool* foveated) {
 
 void xr_visionos_set_default_render_quality(float quality) { Compositor::Get().SetDefaultRenderQuality(quality); }
 
+XrResult xr_visionos_last_composite_fence(void** event, uint64_t* value) {
+    if (event == nullptr || value == nullptr) {
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    Compositor& compositor = Compositor::Get();
+    const uint64_t last = compositor.LastCompositeValue();
+    id<MTLSharedEvent> shared = compositor.CompositeEvent();
+    *event = last != 0 && shared != nil ? (__bridge void*)shared : nullptr;
+    *value = *event != nullptr ? last : 0;
+    return XR_SUCCESS;
+}
+
 void xr_visionos_set_render_scale(float scale) { Compositor::Get().SetRenderScale(scale); }
 
 XrResult xr_visionos_swapchain_image_set_rate_map(XrSwapchain swapchain, uint32_t index, void* map) {
