@@ -104,6 +104,8 @@ struct PlaybackRun {
   uint64_t hz = 90;
   uint64_t seconds = 4;
   bool displayTimes = true;
+  // The display times are the compositor's presentation slots (sample_time's exactDisplay).
+  bool exactDisplay = false;
   // Display time minus the image's nominal render start, per image.
   std::function<int64_t(uint64_t)> lead = [](uint64_t) { return 18'000'000; };
   // How late the frame worker starts an image, per image (below one display period).
@@ -154,7 +156,7 @@ struct PlaybackRun {
       const int64_t display = nominal + lead(image);
       const auto sample = static_cast<int64_t>(clock.sample_time(displayTimes ? static_cast<uint64_t>(display) : 0,
                                                                  displayTimes ? static_cast<uint64_t>(displayPeriod) : 0,
-                                                                 static_cast<uint64_t>(render)));
+                                                                 static_cast<uint64_t>(render), exactDisplay));
       const int64_t windowStart = newest - kInterval;
       images.push_back({render, std::clamp(sample, windowStart, newest), sample > newest || sample < windowStart});
     }
@@ -253,6 +255,42 @@ TEST(StereoInterpolation, PlaybackIgnoresPredictionHorizonJumps) {
       EXPECT_EQ(high, run.period()) << hz << " Hz";
       EXPECT_EQ(run.clamped_after(PlaybackRun::at_seconds(2.5)), 0u) << hz << " Hz";
     }
+  }
+}
+
+TEST(StereoInterpolation, ExactDisplayTimesRideOutLateImages) {
+  for (uint64_t hz : {72u, 90u, 120u}) {
+    int64_t worst[2]{};
+    double mean[2]{};
+    uint32_t horizonJumps[2]{};
+    for (bool exact : {false, true}) {
+      PlaybackRun run;
+      run.hz = hz;
+      run.seconds = 6;
+      run.exactDisplay = exact;
+      // On the Apple Vision Pro the pacing thread or the frame worker now and then starts an
+      // image about 10 ms late at 90 Hz; the compositor still shows it in its slot.
+      run.renderDelay = [hz](uint64_t image) {
+        return image % 47 == 0 ? static_cast<int64_t>(900'000'000 / hz) : 0;
+      };
+      run.run();
+      const auto steps = run.steps_after(PlaybackRun::at_seconds(3.0));
+      ASSERT_GT(steps.size(), 2 * hz);
+      worst[exact] = max_step_error(steps, run.period());
+      mean[exact] = mean_step_error(steps, run.period());
+      horizonJumps[exact] = run.diagnostics.horizonJumps;
+    }
+    // Taken for a prediction horizon that moved, each late start moved the scene by the render
+    // step: most of a display period too far, then almost not at all.
+    EXPECT_GT(worst[false], 1'000'000'000 / static_cast<int64_t>(hz) / 2) << hz << " Hz";
+    EXPECT_GT(horizonJumps[false], 0u) << hz << " Hz";
+    // The display step stands, and a late image that sees no new seal shows exactly its slot's
+    // scene (0.17 ms mean step error at 90 Hz here, against 0.45). One that sees a seal an
+    // on-time image would not have can still only show that scene's start, early, so the
+    // worst step improves less (8.3 ms against 10 at 90 Hz, the same 12.5 at 72 Hz).
+    EXPECT_EQ(horizonJumps[true], 0u) << hz << " Hz";
+    EXPECT_LT(mean[true] * 3, mean[false] * 2) << hz << " Hz";
+    EXPECT_LE(worst[true], worst[false]) << hz << " Hz";
   }
 }
 

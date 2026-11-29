@@ -166,6 +166,11 @@ struct OpenXRBackendFrame {
     std::array<uint32_t, kOpenXREyeCount> render_width{};
     std::array<uint32_t, kOpenXREyeCount> render_height{};
     bool expects_gpu_submission = false;
+    // xr_frame's predicted display time is the slot the compositor shows the frame in,
+    // which no prediction horizon moves: set by a backend whose runtime says so (the
+    // visionOS provider's CompositorServices presentation time), for scene playback
+    // (AuroraStereoFrame::exactDisplayTimes).
+    bool exact_display_times = false;
 };
 
 } // namespace mkw::vr

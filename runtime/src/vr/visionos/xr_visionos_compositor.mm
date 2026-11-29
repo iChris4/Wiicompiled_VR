@@ -22,9 +22,12 @@
 #include <time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <functional>
+#include <limits>
 
 namespace mkw::vr::visionos {
 
@@ -85,6 +88,69 @@ simd_float4x4 Inverse(const simd_float4x4& matrix) noexcept { return simd_invers
 namespace {
 std::mutex g_errorMutex;
 std::string g_lastError;
+
+// The GPU's side of each composited frame, which neither the pacing thread's timings nor the
+// frame timing CompositorServices hands out show: a frame the GPU finishes after its rendering
+// deadline is shown a refresh late, the previous image reprojected for the head alone, so the
+// race lurches while head tracking stays smooth. Written by Metal's completion handlers,
+// logged by EndFrame (LogGpuDeadlines).
+struct GpuDeadlines {
+    std::atomic<uint32_t> frames{0};
+    std::atomic<uint32_t> late{0};
+    std::atomic<int64_t> worstLateNanos{0};
+    std::atomic<int64_t> leastSpareNanos{std::numeric_limits<int64_t>::max()};
+    std::atomic<int64_t> longestSpanNanos{0};
+};
+GpuDeadlines g_gpuDeadlines;
+int64_t g_gpuLogStartNanos = 0; // the pacing thread's
+
+template <typename Better>
+void AtomicKeep(std::atomic<int64_t>& target, int64_t value, Better better) noexcept {
+    int64_t current = target.load(std::memory_order_relaxed);
+    while (better(value, current) && !target.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
+    }
+}
+
+void NoteGpuFrame(CFTimeInterval start, CFTimeInterval end, CFTimeInterval deadline) noexcept {
+    auto& stats = g_gpuDeadlines;
+    stats.frames.fetch_add(1, std::memory_order_relaxed);
+    const int64_t past = SecondsToNanos(end - deadline);
+    if (past > 0) {
+        stats.late.fetch_add(1, std::memory_order_relaxed);
+        AtomicKeep(stats.worstLateNanos, past, std::greater<>());
+    } else {
+        AtomicKeep(stats.leastSpareNanos, -past, std::less<>());
+    }
+    AtomicKeep(stats.longestSpanNanos, SecondsToNanos(end - start), std::greater<>());
+}
+
+// Every 5 s while frames come late, every minute otherwise.
+void LogGpuDeadlines() noexcept {
+    const int64_t now = NowNanos();
+    if (g_gpuLogStartNanos == 0) {
+        g_gpuLogStartNanos = now;
+        return;
+    }
+    const int64_t elapsed = now - g_gpuLogStartNanos;
+    auto& stats = g_gpuDeadlines;
+    if (elapsed < 5'000'000'000 || (stats.late.load(std::memory_order_relaxed) == 0 && elapsed < 60'000'000'000)) {
+        return;
+    }
+    g_gpuLogStartNanos = now;
+    const uint32_t frames = stats.frames.exchange(0, std::memory_order_relaxed);
+    const uint32_t late = stats.late.exchange(0, std::memory_order_relaxed);
+    const int64_t worst = stats.worstLateNanos.exchange(0, std::memory_order_relaxed);
+    const int64_t spare = stats.leastSpareNanos.exchange(std::numeric_limits<int64_t>::max(), std::memory_order_relaxed);
+    const int64_t span = stats.longestSpanNanos.exchange(0, std::memory_order_relaxed);
+    if (frames == 0) {
+        return;
+    }
+    Log("GPU %.1f s: %u frames, %u finished after their rendering deadline (worst %.2f ms past); closest on time "
+        "%.2f ms before it; longest composite %.2f ms",
+        static_cast<double>(elapsed) / 1e9, frames, late, static_cast<double>(worst) / 1e6,
+        spare == std::numeric_limits<int64_t>::max() ? 0.0 : static_cast<double>(spare) / 1e6,
+        static_cast<double>(span) / 1e6);
+}
 } // namespace
 
 void Log(const char* format, ...) {
@@ -816,7 +882,18 @@ void Compositor::EndFrame(const std::vector<ComposedLayer>& layers, bool alphaBl
     commandBuffer.label = @"WiiCompiled frame";
     DrawLayers(drawable, commandBuffer, layers, alphaBlend, worldFromDevice);
     cp_drawable_encode_present(drawable, commandBuffer);
+    if (timing != nullptr) {
+        // This buffer waits for the eyes Aurora rendered (DrawLayers' event waits), so its end is
+        // when the whole frame is done on the GPU.
+        const CFTimeInterval deadline = cp_time_to_cf_time_interval(cp_frame_timing_get_rendering_deadline(timing));
+        [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+            if (buffer.status == MTLCommandBufferStatusCompleted) {
+                NoteGpuFrame(buffer.GPUStartTime, buffer.GPUEndTime, deadline);
+            }
+        }];
+    }
     [commandBuffer commit];
+    LogGpuDeadlines();
     cp_frame_end_submission(frame);
 }
 

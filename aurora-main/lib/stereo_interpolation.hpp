@@ -16,7 +16,11 @@ namespace aurora::stereo {
 // predict head poses 40 to 60 ms ahead, beyond the newest sealed scene. A step that is
 // not a whole number of display periods, or that disagrees with the render step by
 // more than three quarters of one (the runtime moved its prediction horizon), is
-// replaced by the render step.
+// replaced by the render step. Display times that are the compositor's own
+// presentation slots (exactDisplay: visionOS's CompositorServices) have no horizon to
+// move, so there a disagreement means the image was rendered late, not shown late,
+// and the display step stands: an image started 10 ms late on the Apple Vision Pro,
+// still shown in its slot, moved the scene 22 ms and the next image almost not at all.
 //
 // Only the newest pair of scenes is retained, so an image can only show the blend window
 // that is newest when it is rendered: a sample before it shows the window's start (the
@@ -87,8 +91,10 @@ public:
 
   // The scene time to show in an image displayed at displayTime (steady-clock ns, 0 when
   // unknown) on a display refreshing every displayPeriod (0 when unknown), rendered now.
+  // exactDisplay: displayTime is the compositor's presentation slot, not a prediction.
   // Zero before any scene.
-  uint64_t sample_time(uint64_t displayTime, uint64_t displayPeriod, uint64_t now) noexcept {
+  uint64_t sample_time(uint64_t displayTime, uint64_t displayPeriod, uint64_t now,
+                       bool exactDisplay = false) noexcept {
     if (newestBoundary_ == 0 || interval_ == 0)
       return 0;
     const int64_t interval = static_cast<int64_t>(interval_);
@@ -110,7 +116,7 @@ public:
           step = 0; // the same display time again shows the same scene
         else if (displayStep < 0 || std::llabs(displayStep - periods * period) > period / 16)
           ++diagnostics_.displayIrregular;
-        else if (std::llabs(displayStep - step) > period * 3 / 4)
+        else if (!exactDisplay && std::llabs(displayStep - step) > period * 3 / 4)
           ++diagnostics_.horizonJumps;
         else
           step = displayStep;

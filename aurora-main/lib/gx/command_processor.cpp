@@ -464,6 +464,11 @@ uint32_t process(const u8* data, u32 size, bool bigEndian) {
   // Everything decoded here mutates renderer state (GX state, the recorded command lists and the mapped staging
   // buffers), so take the renderer GPU mutex once for the whole drain rather than once per draw command.
   std::lock_guard gpuLock(aurora::renderer_gpu_mutex());
+  // A headset image waits for this lock as long as the drain holds it ([vr-worker] gx-lock-hold).
+  struct LockHold {
+    uint64_t since = aurora::renderer_lock_clock_ns();
+    ~LockHold() { aurora::note_renderer_lock_hold(aurora::renderer_lock_clock_ns() - since); }
+  } lockHold;
   u32 pos = 0;
 
   while (pos < size) {

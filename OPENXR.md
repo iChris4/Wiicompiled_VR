@@ -1099,7 +1099,14 @@ Each image now advances the scene by its display-time step (`AuroraStereoFrame::
 and `displayPeriodNanos`, from `predictedDisplayTime` and `predictedDisplayPeriod`). A step that
 is not a whole number of display periods, or that disagrees with the render step by more than
 three quarters of one (the runtime moved its prediction horizon, as Virtual Desktop does), is
-replaced by the render step.
+replaced by the render step. A backend whose display times are the compositor's own
+presentation slots sets `AuroraStereoFrame::exactDisplayTimes` (only the Apple Vision Pro's
+Metal backend, whose provider reports CompositorServices' presentation time). There a
+disagreement means the image was rendered late, not shown late, so the display step stands:
+with the render step, a pacing thread or frame worker that started an image about 10 ms late
+moved the scene 20-23 ms in that image and almost none in the next, while the image was still
+shown in its slot. A late image that sees a seal an on-time one would not have can still only
+show that scene's start, early.
 
 Only the newest pair of game frames is retained, so an image can only blend within the window
 that is newest when it renders: a sample before that window's start shows the previous frame
@@ -1456,6 +1463,16 @@ When it is on, `console.log` receives lines tagged `[runtime] [xr-diag]`
   steps replaced by render steps. Enable the same renderer log with
   `debug.wiicompiled.fpslog=1` on Android, or `AURORA_VR_MOTION_LOG=1` in the environment
   before launching a host that does not use OpenXR.
+
+  Each `[vr-motion]` line is followed by a `[vr-worker]` line about the same window: what the
+  headset images waited on before Aurora's frame worker rendered them. `images` and `late` count
+  the images and those started more than 5 ms after their packet. `wake` is the longest wait for
+  the worker to take a packet: it cannot while it runs a game frame's cycle. `lock-wait` is the
+  longest wait for the renderer lock, which a GX drain holds for its whole chunk, and `render` is
+  the longest render up to its submission. `cycles`, `long` and `longest` describe the game-frame
+  cycles (over 5 ms is long), with the longest one's stages: `seal`, `permit` (waiting for the
+  producer to begin its next frame), `prepare` and `encode`. `gx-lock-hold` is the longest a GX
+  drain held the renderer lock. All are wall times.
 
   `camera-separated=true` confirms the frame used the published scene camera and the separate
   camera/object interpolation path. If false during a single-player race, include that in the

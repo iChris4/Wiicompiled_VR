@@ -1404,6 +1404,7 @@ private:
         destination.displayPeriodNanos = source.xr_frame.predicted_display_period > 0
                                              ? static_cast<uint64_t>(source.xr_frame.predicted_display_period)
                                              : 0;
+        destination.exactDisplayTimes = source.exact_display_times;
         destination.mode = immersive ? AURORA_STEREO_FRAME_IMMERSIVE_REPLAY
                                       : AURORA_STEREO_FRAME_VIRTUAL_SCREEN;
         destination.window = immersive && source.presentation.immersive_window;

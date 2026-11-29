@@ -201,6 +201,10 @@ public:
                                                                  : OpenXRBeginStatus::Error;
         }
         NoteDisplayTiming(frame.xr_frame);
+        // The provider's xrWaitFrame reports the presentation time CompositorServices gave
+        // this frame, on the display's own grid: a frame rendered late still shows in that
+        // slot while it makes the compositor's deadline, some 27 ms after it is begun.
+        frame.exact_display_times = true;
         if (!runtime_->BeginFrame(frame.xr_frame)) {
             Fail("xrBeginFrame failed");
             return OpenXRBeginStatus::Error;

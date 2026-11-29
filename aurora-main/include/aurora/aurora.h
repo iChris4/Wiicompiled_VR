@@ -229,6 +229,10 @@ typedef struct {
   // The compositor's predicted display period in nanoseconds, 0 when unknown. Scene
   // playback trusts a step between display times only when it is whole periods.
   uint64_t displayPeriodNanos;
+  // displayTimeNanos is the compositor's presentation slot for this image (visionOS's
+  // CompositorServices), not a prediction whose horizon can move (Virtual Desktop's):
+  // scene playback follows its steps even for an image rendered late.
+  bool exactDisplayTimes;
 } AuroraStereoFrame;
 
 /**

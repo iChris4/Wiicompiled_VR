@@ -331,6 +331,48 @@ FrameWorkerState g_frameWorker;
 // The worker's Linux thread id, published for the host's scheduling hints (Android).
 std::atomic<uint32_t> g_frameWorkerNativeThreadId{0};
 
+uint64_t steady_now_ns() noexcept {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+void atomic_max(std::atomic<uint64_t>& target, uint64_t value) noexcept {
+  uint64_t current = target.load(std::memory_order_relaxed);
+  while (current < value && !target.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
+  }
+}
+
+// What a headset image waited on before the worker rendered it, for the [vr-worker] line logged
+// with [vr-motion]: the worker finishing a game frame's cycle (or waking), the renderer lock
+// (which a GX drain holds for its whole chunk), and the render itself. Maxima per log window.
+struct WorkerTimings {
+  // When the newest headset packet woke the worker; 0 once the worker has taken it.
+  std::atomic<uint64_t> notifiedNs{0};
+  // The longest a GX drain (gx::process) held the renderer lock: the producer's side.
+  std::atomic<uint64_t> gxLockHoldMaxNs{0};
+  // The worker's own, read and cleared on the worker.
+  uint32_t images = 0;
+  uint32_t imagesLate = 0; // taken more than 5 ms after their packet
+  uint64_t imageWakeMaxNs = 0;
+  uint64_t imageLockWaitMaxNs = 0;
+  uint64_t imageRenderMaxNs = 0;
+  uint32_t cycles = 0;
+  uint32_t cyclesLong = 0; // over 5 ms, during which no headset image can start
+  uint64_t cycleMaxNs = 0;
+  // The longest cycle's stages.
+  uint64_t cycleSealNs = 0;
+  uint64_t cyclePermitNs = 0;
+  uint64_t cyclePrepareNs = 0;
+  uint64_t cycleEncodeNs = 0;
+};
+WorkerTimings g_workerTimings;
+constexpr uint64_t kWorkerLateNs = 5'000'000;
+
+// The headset image's wait for its packet to be taken: set by the worker as it takes a stereo-only
+// wake, consumed by run_retained_stereo_frame.
+uint64_t g_pendingImageWakeNs = 0;
+
 bool frame_worker_requested() noexcept {
 #ifdef AURORA_ENABLE_GX
   static const bool enabled = [] {
@@ -407,6 +449,10 @@ void frame_worker_main() noexcept {
         break;
       }
       stereoOnly = !g_frameWorker.jobPending;
+      if (g_frameWorker.stereoPending) {
+        const uint64_t notified = g_workerTimings.notifiedNs.exchange(0, std::memory_order_relaxed);
+        g_pendingImageWakeNs = stereoOnly && notified != 0 ? steady_now_ns() - notified : 0;
+      }
       g_frameWorker.stereoPending = false;
       if (stereoOnly)
         g_frameWorker.ready.store(false, std::memory_order_release);
@@ -2420,6 +2466,19 @@ void log_stereo_motion(const AuroraStereoFrame& input, uint64_t sampleTime, floa
            deltaMs(sampleTime, retained.boundary), weight,
            draws.candidates, draws.matches, draws.preparedDraws, draws.rejectedDraws, draws.replaySafe,
            retained.cameraMotion.active, draws.vertexMotionDraws, draws.vertexMotionHeld, draws.animationWrapCuts);
+  // What the headset images of this window waited on (maxima): the worker taking their packet
+  // (it cannot while it runs a game frame's cycle), the renderer lock (a GX drain holds it), and
+  // their own render; the longest game-frame cycle with its stages, and the longest GX drain.
+  auto& timings = g_workerTimings;
+  Log.info("[vr-worker] images={} late={} wake={:.2f}ms lock-wait={:.2f}ms render={:.2f}ms | cycles={} long={} "
+           "longest={:.2f}ms (seal {:.2f}, permit {:.2f}, prepare {:.2f}, encode {:.2f}) | gx-lock-hold={:.2f}ms",
+           timings.images, timings.imagesLate, timings.imageWakeMaxNs / 1e6, timings.imageLockWaitMaxNs / 1e6,
+           timings.imageRenderMaxNs / 1e6, timings.cycles, timings.cyclesLong, timings.cycleMaxNs / 1e6,
+           timings.cycleSealNs / 1e6, timings.cyclePermitNs / 1e6, timings.cyclePrepareNs / 1e6,
+           timings.cycleEncodeNs / 1e6, timings.gxLockHoldMaxNs.exchange(0, std::memory_order_relaxed) / 1e6);
+  timings.images = timings.imagesLate = timings.cycles = timings.cyclesLong = 0;
+  timings.imageWakeMaxNs = timings.imageLockWaitMaxNs = timings.imageRenderMaxNs = 0;
+  timings.cycleMaxNs = timings.cycleSealNs = timings.cyclePermitNs = timings.cyclePrepareNs = timings.cycleEncodeNs = 0;
   samples.clear_window();
   maxRejected = 0;
   start = now;
@@ -2430,7 +2489,8 @@ gfx::StereoReplayFrame interpolated_stereo_frame(const AuroraStereoFrame& input,
   const uint64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                            std::chrono::steady_clock::now().time_since_epoch()).count();
   const uint64_t sampleTime =
-      g_stereoPlaybackClock.sample_time(input.displayTimeNanos, input.displayPeriodNanos, now);
+      g_stereoPlaybackClock.sample_time(input.displayTimeNanos, input.displayPeriodNanos, now,
+                                        input.exactDisplayTimes);
   weight = retained.continuous
                ? stereo::interpolation_weight(sampleTime, retained.boundary, retained.interval)
                : 1.0f;
@@ -2454,7 +2514,10 @@ gfx::StereoReplayFrame interpolated_stereo_frame(const AuroraStereoFrame& input,
 }
 
 void run_retained_stereo_frame(gfx::SealedFrame& sealedFrame) noexcept {
+  const uint64_t wake = std::exchange(g_pendingImageWakeNs, 0);
+  const uint64_t lockRequested = steady_now_ns();
   std::lock_guard gpuLock(g_rendererGpuMutex);
+  const uint64_t locked = steady_now_ns();
   if (!gx::stereo_frame_interpolation_active() || !gfx::has_late_stereo_replay(sealedFrame))
     return;
   const auto input = request_stereo_frame(g_retainedStereo.logicalFrame, g_retainedStereo.contentTag);
@@ -2482,6 +2545,13 @@ void run_retained_stereo_frame(gfx::SealedFrame& sealedFrame) noexcept {
   g_queue.Submit(1, &buffer);
   if (sink && sink->submitted)
     sink->submitted(sink->frame, sink->userdata);
+  auto& timings = g_workerTimings;
+  const uint64_t lockWait = locked - lockRequested;
+  ++timings.images;
+  timings.imagesLate += wake + lockWait > kWorkerLateNs;
+  timings.imageWakeMaxNs = std::max(timings.imageWakeMaxNs, wake);
+  timings.imageLockWaitMaxNs = std::max(timings.imageLockWaitMaxNs, lockWait);
+  timings.imageRenderMaxNs = std::max(timings.imageRenderMaxNs, steady_now_ns() - locked);
 }
 
 // Phase 1: everything that touches producer-shared renderer state. Needs g_rendererGpuMutex and
@@ -3072,12 +3142,14 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame, uint64_t contentTag, 
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - since).count());
   };
-  auto stretchStarted = std::chrono::steady_clock::now();
+  const auto cycleStarted = std::chrono::steady_clock::now();
+  auto stretchStarted = cycleStarted;
   {
     std::lock_guard gpuLock(g_rendererGpuMutex);
     seal_frame_locked(sealedFrame, ctx, contentTag, sceneAnchor, std::move(hostImGuiFrame));
   }
-  g_workerSealNs.fetch_add(elapsedNs(stretchStarted), std::memory_order_relaxed);
+  const uint64_t sealNs = elapsedNs(stretchStarted);
+  g_workerSealNs.fetch_add(sealNs, std::memory_order_relaxed);
   stretchStarted = std::chrono::steady_clock::now();
 
   {
@@ -3088,14 +3160,16 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame, uint64_t contentTag, 
     }
     g_frameWorker.prepareAllowed = false;
   }
-  g_workerPermitWaitNs.fetch_add(elapsedNs(stretchStarted), std::memory_order_relaxed);
+  const uint64_t permitNs = elapsedNs(stretchStarted);
+  g_workerPermitWaitNs.fetch_add(permitNs, std::memory_order_relaxed);
   stretchStarted = std::chrono::steady_clock::now();
 
   // Preparing the next frame belongs to the SEALED phase: without a fresh pass 0 and mapped
   // staging buffers the producer's drain has nowhere to put its commands.
   bool imguiNewFrameOwed = false;
   const bool prepared = begin_frame_impl(false, ImGuiFramePolicy::Deferred, &imguiNewFrameOwed);
-  g_workerPrepareNs.fetch_add(elapsedNs(stretchStarted), std::memory_order_relaxed);
+  const uint64_t prepareNs = elapsedNs(stretchStarted);
+  g_workerPrepareNs.fetch_add(prepareNs, std::memory_order_relaxed);
   stretchStarted = std::chrono::steady_clock::now();
 
   // SEALED before the encode, always. The encode reads only `ctx` and the sealed passes, so it
@@ -3117,13 +3191,25 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame, uint64_t contentTag, 
     std::lock_guard gpuLock(g_rendererGpuMutex);
     imgui::new_frame(window::get_window_size());
   }
-  g_workerEncodeNs.fetch_add(elapsedNs(stretchStarted), std::memory_order_relaxed);
+  const uint64_t encodeNs = elapsedNs(stretchStarted);
+  g_workerEncodeNs.fetch_add(encodeNs, std::memory_order_relaxed);
   {
     std::lock_guard lock(g_frameWorker.mutex);
     g_frameWorker.ready.store(true, std::memory_order_release);
   }
   g_frameWorker.cv.notify_all();
 
+  auto& timings = g_workerTimings;
+  const uint64_t cycleNs = elapsedNs(cycleStarted);
+  ++timings.cycles;
+  timings.cyclesLong += cycleNs > kWorkerLateNs;
+  if (cycleNs > timings.cycleMaxNs) {
+    timings.cycleMaxNs = cycleNs;
+    timings.cycleSealNs = sealNs;
+    timings.cyclePermitNs = permitNs;
+    timings.cyclePrepareNs = prepareNs;
+    timings.cycleEncodeNs = encodeNs;
+  }
   record_frame_telemetry();
   return true;
 }
@@ -3293,6 +3379,10 @@ void quiesce_frame_worker() noexcept {
   }
 }
 std::recursive_mutex& renderer_gpu_mutex() noexcept { return g_rendererGpuMutex; }
+void note_renderer_lock_hold(uint64_t nanoseconds) noexcept {
+  atomic_max(g_workerTimings.gxLockHoldMaxNs, nanoseconds);
+}
+uint64_t renderer_lock_clock_ns() noexcept { return steady_now_ns(); }
 bool stereo_frame_provider_active() noexcept { return g_stereoProviderActive.load(std::memory_order_acquire); }
 
 void set_stereo_frame_provider(AuroraStereoFrameProvider provider, void* userdata) noexcept {
@@ -3438,6 +3528,8 @@ void aurora_notify_stereo_frame() {
 #ifdef AURORA_ENABLE_GX
   std::lock_guard lock(aurora::g_frameWorker.mutex);
   if (aurora::g_frameWorker.started && aurora::gx::stereo_frame_interpolation_active()) {
+    if (!aurora::g_frameWorker.stereoPending)
+      aurora::g_workerTimings.notifiedNs.store(aurora::steady_now_ns(), std::memory_order_relaxed);
     aurora::g_frameWorker.stereoPending = true;
     aurora::g_frameWorker.cv.notify_one();
   }

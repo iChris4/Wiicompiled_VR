@@ -137,6 +137,9 @@ std::chrono::nanoseconds wait_for_frame_worker_sealed() noexcept;
 bool wait_for_frame_worker_for(std::chrono::microseconds timeout) noexcept;
 void quiesce_frame_worker() noexcept;
 std::recursive_mutex& renderer_gpu_mutex() noexcept;
+// How long a GX drain held the renderer lock, for the [vr-worker] log: a headset image waits for it.
+void note_renderer_lock_hold(uint64_t nanoseconds) noexcept;
+uint64_t renderer_lock_clock_ns() noexcept;
 bool stereo_frame_provider_active() noexcept;
 
 template <typename T>
