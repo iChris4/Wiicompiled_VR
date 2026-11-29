@@ -95,6 +95,9 @@ public:
         bool acquired = false;
         bool waited = false;
         bool release_forbidden = false;
+        // The id<MTLRasterizationRateMap> the acquired image of a foveated layer's eye is drawn
+        // through (AttachRateMap), retained until the image is handed over.
+        void* rate_map = nullptr;
     };
 
     bool QueryGraphicsRequirements(OpenXRRuntime& runtime) {
@@ -146,6 +149,7 @@ public:
             eye_size_[eye] = {view.render_width, view.render_height};
         }
         requested_eye_size_ = eye_size_;
+        foveated_ = false;
 
         if (!SelectSwapchainFormat() || !CreateSwapchains()) {
             DestroySwapchains();
@@ -251,6 +255,10 @@ public:
                 return OpenXRBeginStatus::Error;
             }
             targets[eye] = TargetFor(swapchain);
+            if (frame.presentation.mode == OpenXRFrameMode::ImmersiveProjection &&
+                !frame.presentation.immersive_window) {
+                AttachRateMap(eye, swapchain, targets[eye]);
+            }
         }
         AuroraMetalStereoTarget panel_target{};
         const bool panel = frame.presentation.panel.requested && EnsurePanelSwapchains();
@@ -726,27 +734,67 @@ private:
         return target;
     }
 
+    // A foveated layer's immersive eye (xr_visionos_session_foveated) is drawn through the rate map
+    // of the newest drawable, which the provider hands out with its sizes. Aurora draws through it
+    // when it can, and says so in the eye's release.
+    void AttachRateMap(uint32_t eye, EyeSwapchain& swapchain, AuroraMetalStereoTarget& target) {
+        ReleaseRateMap(swapchain);
+        void* map = nullptr;
+        uint32_t logical_width = 0;
+        uint32_t logical_height = 0;
+        uint32_t physical_width = 0;
+        uint32_t physical_height = 0;
+        if (runtime_ == nullptr || !runtime_->HasSession() ||
+            XR_FAILED(xr_visionos_view_rate_map(runtime_->Session(), eye, &map, &logical_width, &logical_height,
+                                                &physical_width, &physical_height)) ||
+            map == nullptr) {
+            return;
+        }
+        swapchain.rate_map = map;
+        target.rasterizationRateMap = map;
+        target.logicalWidth = logical_width;
+        target.logicalHeight = logical_height;
+        target.physicalWidth = physical_width;
+        target.physicalHeight = physical_height;
+    }
+
+    static void ReleaseRateMap(EyeSwapchain& swapchain) noexcept {
+        if (swapchain.rate_map != nullptr) {
+            CFRelease(static_cast<CFTypeRef>(swapchain.rate_map));
+            swapchain.rate_map = nullptr;
+        }
+    }
+
     // Dawn's release fences, in the order the targets were given (eyes, then the
-    // panel), to the images that are about to be released.
+    // panel), to the images that are about to be released; and to each eye the rate
+    // map it was drawn through, or none, which the compositor reads it back through.
     void HandOverReleaseFences(const OpenXRBackendFrame& frame,
                                std::array<AuroraMetalStereoRelease, AURORA_METAL_STEREO_MAX_RELEASES>& releases,
                                uint32_t release_count) {
         uint32_t n = 0;
         const uint32_t target_count =
             frame.presentation.mode == OpenXRFrameMode::VirtualScreen ? 1u : kOpenXREyeCount;
-        const auto hand = [&](EyeSwapchain& swapchain) {
+        const auto hand = [&](EyeSwapchain& swapchain, bool eye) {
             void* event = n < release_count ? releases[n].releaseEvent : nullptr;
             const uint64_t value = n < release_count ? releases[n].releaseValue : 0;
             if (swapchain.acquired && swapchain.handle != XR_NULL_HANDLE) {
                 xr_visionos_swapchain_image_set_release_fence(swapchain.handle, swapchain.acquired_index, event, value);
+                if (eye) {
+                    const bool mapped = n < release_count && releases[n].rateMapped;
+                    xr_visionos_swapchain_image_set_rate_map(swapchain.handle, swapchain.acquired_index,
+                                                             mapped ? swapchain.rate_map : nullptr);
+                }
+            }
+            if (eye) {
+                ReleaseRateMap(swapchain);
             }
             ++n;
         };
         for (uint32_t eye = 0; eye < target_count; ++eye) {
-            hand(eye_swapchains_[eye]);
+            hand(eye_swapchains_[eye], true);
         }
         if (frame.presentation.panel.requested) {
-            hand(panel_swapchain_);
+            hand(panel_swapchain_, false);
         }
         for (uint32_t i = 0; i < release_count; ++i) {
             ReleaseEvent(releases[i].releaseEvent);
@@ -791,6 +839,8 @@ public:
     // [vr] render_scale changed live: the next writable pair is rebuilt at the new size
     // (ResizeWritablePair, from the pacing thread), as the D3D12 backend does.
     void SetRenderScale(float scale) {
+        // A foveated layer's render quality follows it instead of the eye size (the provider).
+        xr_visionos_set_render_scale(scale);
         if (runtime_ == nullptr) {
             return;
         }
@@ -798,10 +848,13 @@ public:
         for (uint32_t eye = 0; eye < kOpenXREyeCount; ++eye) {
             requested[eye] = OpenXRScaledEyeSize(runtime_->ViewConfiguration()[eye].properties, scale);
         }
-        // Only a change: a refused size stays refused while it is still the one asked for.
+        // Only a change: a refused size stays refused while it is still the one asked for. A
+        // foveated layer's eyes keep their size (FollowFoveation).
         if (requested != requested_eye_size_) {
             requested_eye_size_ = requested;
-            eye_size_ = requested;
+            if (!foveated_) {
+                eye_size_ = requested;
+            }
         }
     }
 
@@ -811,6 +864,7 @@ private:
     // before the old ones go, so a size the provider cannot allocate leaves the pair as it was.
     bool ResizeWritablePair() {
         ReapRetiredPairs(false);
+        FollowFoveation();
         std::array<OpenXREyeSize, kOpenXREyeCount> current{};
         for (uint32_t eye = 0; eye < kOpenXREyeCount; ++eye) {
             if (eye_swapchains_[eye].acquired) {
@@ -841,6 +895,32 @@ private:
                 << eye_size_[1].width << 'x' << eye_size_[1].height;
         Log(OpenXRLogLevel::Info, message.str());
         return true;
+    }
+
+    // A foveated layer's eyes are as large as its drawables' textures, the size the provider
+    // recommends: each frame's rate maps decide how much of that is drawn, at what density, so
+    // render_scale does not size them. Known once the session's first drawable was seen; the
+    // writable pair follows when the layer turns out foveated, or uniform again.
+    void FollowFoveation() {
+        bool foveated = false;
+        if (runtime_ == nullptr || !runtime_->HasSession() ||
+            XR_FAILED(xr_visionos_session_foveated(runtime_->Session(), &foveated))) {
+            foveated = false;
+        }
+        if (foveated == foveated_) {
+            return;
+        }
+        foveated_ = foveated;
+        if (foveated) {
+            for (uint32_t eye = 0; eye < kOpenXREyeCount; ++eye) {
+                eye_size_[eye] = OpenXRScaledEyeSize(runtime_->ViewConfiguration()[eye].properties, 1.0f);
+            }
+        } else {
+            eye_size_ = requested_eye_size_;
+        }
+        Log(OpenXRLogLevel::Info, foveated ? "OpenXR Metal eyes: the layer is foveated; the eyes are drawn through "
+                                             "its rate maps at the drawables' size, whatever render_scale"
+                                           : "OpenXR Metal eyes: the layer is uniform; render_scale sizes the eyes");
     }
 
     // Destroys the retired pairs whose time is up (every one of them at shutdown), once Aurora
@@ -874,6 +954,7 @@ private:
 
     void DestroySwapchainPair(std::array<EyeSwapchain, kOpenXREyeCount>& pair) {
         for (auto& swapchain : pair) {
+            ReleaseRateMap(swapchain);
             if (swapchain.handle != XR_NULL_HANDLE && !swapchain.acquired) {
                 xrDestroySwapchain(swapchain.handle);
             }
@@ -1123,6 +1204,8 @@ private:
     // The eye size the next writable pair is made at, and the one last asked for.
     std::array<OpenXREyeSize, kOpenXREyeCount> eye_size_{};
     std::array<OpenXREyeSize, kOpenXREyeCount> requested_eye_size_{};
+    // The session's layer is foveated, and the eyes follow its drawables (FollowFoveation).
+    bool foveated_ = false;
     // Pairs replaced by a new size, destroyed once the compositor has moved on from them.
     struct RetiredPair {
         std::array<EyeSwapchain, kOpenXREyeCount> swapchains;

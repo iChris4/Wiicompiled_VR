@@ -102,6 +102,16 @@ bool mkw_visionos_real_arms(void);
 // rate maps with its drawables. The app reads it when a space opens (each race).
 bool mkw_visionos_foveation(void);
 
+// The [vr] render_scale, which the app reads when it configures a foveated
+// space's layer: above 1 it allocates the layer for a render quality above the
+// system's default (visionos/App/ImmersiveGameView.swift).
+float mkw_visionos_render_scale(void);
+
+// The system's default render quality (visionOS 26 and later), from the layer
+// capabilities of a foveated space: the render scale multiplies it into the
+// layer's render quality (xr_visionos_set_render_scale).
+void mkw_visionos_set_default_render_quality(float quality);
+
 // Asks the runtime to quit the way closing its window would. Returns once the
 // request is posted, not once the game stopped.
 void mkw_visionos_request_quit(void);

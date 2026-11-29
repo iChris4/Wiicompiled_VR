@@ -96,6 +96,9 @@ if [[ ! -f "${dawn_package}" ]]; then
     exit 1
 fi
 case "${dawn_package}" in /*) ;; *) dawn_package="${PWD}/${dawn_package}" ;; esac
+# FetchContent unpacks a URL once; the package's digest makes a rebuilt one (a new Dawn patch)
+# replace the copy in the build folder.
+dawn_sha256="$(shasum -a 256 "${dawn_package}" | awk '{print $1}')"
 
 cmake_args=(
     -S "${repo_root}/visionos" -B "${build_dir}" -G Xcode
@@ -104,6 +107,7 @@ cmake_args=(
     -DCMAKE_OSX_ARCHITECTURES=arm64
     -DCMAKE_OSX_DEPLOYMENT_TARGET=2.0
     "-DAURORA_DAWN_PACKAGE_URL=file://${dawn_package}"
+    "-DAURORA_DAWN_PACKAGE_URL_HASH=SHA256=${dawn_sha256}"
     "-DMKW_VISIONOS_RETRO_REWIND=${retro_rewind}"
     "-DMKW_VISIONOS_RETRO_REWIND_ROOT=${retro_rewind_dir}"
     -DAURORA_SDL3_PROVIDER=vendor

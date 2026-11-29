@@ -62,6 +62,13 @@ if (AURORA_ENABLE_GX)
     if (AURORA_DAWN_FDM_ABI)
         target_compile_definitions(aurora_core PRIVATE AURORA_DAWN_FDM=${AURORA_DAWN_FDM_ABI})
     endif ()
+    # Rasterization rate maps for the Apple Vision Pro's foveated eyes, from a Dawn built with
+    # Aurora's Metal patch; the value is the package's ABI version (include/aurora/dawn_rrm_abi.h).
+    # Stubs elsewhere.
+    target_sources(aurora_core PRIVATE lib/webgpu/rrm.cpp)
+    if (AURORA_DAWN_RRM_ABI)
+        target_compile_definitions(aurora_core PRIVATE AURORA_DAWN_RRM=${AURORA_DAWN_RRM_ABI})
+    endif ()
     if (APPLE AND DAWN_ENABLE_METAL)
         find_library(AURORA_METALFX_FRAMEWORK MetalFX)
     endif ()

@@ -2152,9 +2152,11 @@ static void render_eye_planned(std::vector<RenderPass>& renderPasses, wgpu::Comm
   // alone. So the last pass discards them, which on a tiled GPU saves writing every tile's depth out
   // (a Luigi Circuit race on the Quest 3: both eyes about 7.1 -> 6.6 ms at the same draw count).
   size_t lastBegin = 0;
+  size_t firstBegin = SIZE_MAX;
   for (size_t i = 0; i < plan.steps.size(); ++i) {
     if (plan.steps[i].begin) {
       lastBegin = i;
+      firstBegin = std::min(firstBegin, i);
     }
   }
   wgpu::RenderPassEncoder pass;
@@ -2167,25 +2169,34 @@ static void render_eye_planned(std::vector<RenderPass>& renderPasses, wgpu::Comm
       }
       const wgpu::StoreOp depthStencilStore =
           stepIndex == lastBegin ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
+      // The eye texture is reused from frame to frame, and a rate-mapped eye's previous image is laid
+      // out by another frame's map: its first render pass starts from a cleared eye instead.
+      const bool clearMapped = target.rateMap && stepIndex == firstBegin;
+      const bool clearColor = step.clearColor || clearMapped;
+      const bool clearDepth = step.clearDepth || clearMapped;
+      const bool clearStencil = step.clearStencil || clearMapped;
+      const Vec4<float> clearColorValue =
+          step.clearColor ? passInfo.clearColorValue : Vec4<float>{0.f, 0.f, 0.f, 1.f};
+      const float clearDepthValue = step.clearDepth ? passInfo.clearDepthValue : (gx::UseReversedZ ? 0.f : 1.f);
       const wgpu::RenderPassColorAttachment colorAttachment{
           .view = colorView,
           .resolveTarget = target.resolveView,
-          .loadOp = step.clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
+          .loadOp = clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
           .storeOp = wgpu::StoreOp::Store,
           .clearValue =
               {
-                  .r = passInfo.clearColorValue.x(),
-                  .g = passInfo.clearColorValue.y(),
-                  .b = passInfo.clearColorValue.z(),
-                  .a = passInfo.clearColorValue.w(),
+                  .r = clearColorValue.x(),
+                  .g = clearColorValue.y(),
+                  .b = clearColorValue.z(),
+                  .a = clearColorValue.w(),
               },
       };
       const wgpu::RenderPassDepthStencilAttachment depthStencilAttachment{
           .view = target.depthView,
-          .depthLoadOp = step.clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
+          .depthLoadOp = clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
           .depthStoreOp = depthStencilStore,
-          .depthClearValue = passInfo.clearDepthValue,
-          .stencilLoadOp = stereoStencil ? (step.clearStencil ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load)
+          .depthClearValue = clearDepthValue,
+          .stencilLoadOp = stereoStencil ? (clearStencil ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load)
                                          : wgpu::LoadOp::Undefined,
           .stencilStoreOp = stereoStencil ? depthStencilStore : wgpu::StoreOp::Undefined,
           .stencilClearValue = 0,
@@ -2279,6 +2290,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
   // Eye textures are reused; discard the previous frame's mask, then retain it
   // across guest passes even if the HUD clears or replaces guest depth.
   bool stencilInitialized = false;
+  bool rateMappedEyeBegun = false;
   for (u32 i = 0; i < renderPasses.size(); ++i) {
     const auto& passInfo = renderPasses[i];
     if (invocation.replayLastPass >= 0 && i > static_cast<u32>(invocation.replayLastPass)) {
@@ -2316,18 +2328,26 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
     const auto colorView = overrideTarget ? invocation.target->colorView : passInfo.colorView;
     const auto resolveView = overrideTarget ? invocation.target->resolveView : passInfo.resolveView;
     const auto depthView = overrideTarget ? invocation.target->depthView : passInfo.depthView;
+    // A rate-mapped eye starts from a cleared eye, as render_eye_planned's does.
+    const bool clearMapped = overrideTarget && invocation.target->rateMap && !std::exchange(rateMappedEyeBegun, true);
+    const bool clearColor = (passInfo.clearColor && !dropCopyClear) || clearMapped;
+    const bool clearDepth = (passInfo.clearDepth && !dropCopyClear) || clearMapped;
+    const Vec4<float> clearColorValue =
+        passInfo.clearColor && !dropCopyClear ? passInfo.clearColorValue : Vec4<float>{0.f, 0.f, 0.f, 1.f};
+    const float clearDepthValue =
+        passInfo.clearDepth && !dropCopyClear ? passInfo.clearDepthValue : (gx::UseReversedZ ? 0.f : 1.f);
     const std::array attachments{
         wgpu::RenderPassColorAttachment{
             .view = colorView,
             .resolveTarget = resolveView,
-            .loadOp = passInfo.clearColor && !dropCopyClear ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
+            .loadOp = clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
             .storeOp = wgpu::StoreOp::Store,
             .clearValue =
                 {
-                    .r = passInfo.clearColorValue.x(),
-                    .g = passInfo.clearColorValue.y(),
-                    .b = passInfo.clearColorValue.z(),
-                    .a = passInfo.clearColorValue.w(),
+                    .r = clearColorValue.x(),
+                    .g = clearColorValue.y(),
+                    .b = clearColorValue.z(),
+                    .a = clearColorValue.w(),
                 },
         },
     };
@@ -2335,9 +2355,9 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
         invocation.target->depthFormat == wgpu::TextureFormat::Depth24PlusStencil8;
     const wgpu::RenderPassDepthStencilAttachment depthStencilAttachment{
         .view = depthView,
-        .depthLoadOp = passInfo.clearDepth && !dropCopyClear ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
+        .depthLoadOp = clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
         .depthStoreOp = wgpu::StoreOp::Store,
-        .depthClearValue = passInfo.clearDepthValue,
+        .depthClearValue = clearDepthValue,
         .stencilLoadOp = stereoStencil ? (stencilInitialized ? wgpu::LoadOp::Load : wgpu::LoadOp::Clear) : wgpu::LoadOp::Undefined,
         .stencilStoreOp = stereoStencil ? wgpu::StoreOp::Store : wgpu::StoreOp::Undefined,
         .stencilClearValue = 0,
@@ -2613,6 +2633,11 @@ static const eye_pass_plan::Plan& plan_eye_passes(const std::vector<RenderPass>&
 void render_stereo_eye(SealedFrame& frame, wgpu::CommandEncoder& cmd, const StereoReplayFrame& stereoFrame,
                        uint32_t eye, bool finalize) {
   CHECK(eye < AURORA_STEREO_EYE_COUNT, "invalid stereo eye {}", eye);
+  // A rate-mapped eye's passes take their map when they are begun: bound again here, so the replay
+  // built for this frame is drawn through this frame's map even if another was bound since.
+  if (const auto& target = stereoFrame.eyes[eye].target; target.rateMap) {
+    webgpu::rrm::bind(target.colorView, target.rateMap.get(), target.size.width, target.size.height);
+  }
   const auto displaySource = stereo_display_source(frame.data().passes);
   // GXCopyDisp publishes the frame and then clears the EFB for the next one.
   // The eye is a fresh per-frame attachment, not the reused EFB, so replaying

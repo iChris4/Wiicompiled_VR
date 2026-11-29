@@ -67,6 +67,14 @@ typedef struct {
  * before writing (the compositor side's previous copy out of this surface), or
  * NULL when the surface has no pending reader. The event is only borrowed for
  * the call: Dawn retains what it needs.
+ *
+ * An immersive eye of a foveated layer may also come with the
+ * id<MTLRasterizationRateMap> CompositorServices handed out for it (borrowed for
+ * the call like the event; NULL for a uniform eye), its logical screen and its
+ * physical size, which the surface must cover. A Dawn built with Aurora's Metal
+ * patch then renders that eye in the logical screen's pixels through the map,
+ * into the top-left physical size of the surface, and says so in the eye's
+ * release (rateMapped). Otherwise the eye is uniform as usual.
  */
 typedef struct {
   void* ioSurface;
@@ -75,6 +83,11 @@ typedef struct {
   int64_t metalPixelFormat;
   void* acquireEvent;
   uint64_t acquireValue;
+  void* rasterizationRateMap;
+  uint32_t logicalWidth;
+  uint32_t logicalHeight;
+  uint32_t physicalWidth;
+  uint32_t physicalHeight;
 } AuroraMetalStereoTarget;
 
 /**
@@ -82,11 +95,14 @@ typedef struct {
  * id<MTLSharedEvent> that reaches releaseValue once Aurora's copy into the
  * surface has completed on Dawn's queue (NULL if Dawn reported no fence). The
  * event is handed over retained (+1); the callee releases it with CFRelease
- * once it has encoded its wait.
+ * once it has encoded its wait. rateMapped says that the image was drawn
+ * through its target's rasterization rate map, so it is warped as that map lays
+ * it out and must be read through the same map.
  */
 typedef struct {
   void* releaseEvent;
   uint64_t releaseValue;
+  bool rateMapped;
 } AuroraMetalStereoRelease;
 
 /**

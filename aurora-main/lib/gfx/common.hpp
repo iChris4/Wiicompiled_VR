@@ -3,6 +3,7 @@
 
 #include "../internal.hpp"
 #include "../webgpu/gpu.hpp"
+#include "../webgpu/rrm.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -328,6 +329,10 @@ struct ReplayTarget {
   wgpu::Extent3D size{};
   uint32_t msaaSamples = 1;
   wgpu::TextureFormat depthFormat = wgpu::TextureFormat::Depth32Float;
+  // The Apple Vision Pro's foveated eyes (webgpu/rrm.hpp): the rasterization rate map colorView is
+  // drawn through. size is then the map's logical screen, larger than the texture, and every
+  // viewport and scissor of the eye is in its pixels.
+  webgpu::rrm::MapRef rateMap;
 };
 
 struct StereoReplayEye {

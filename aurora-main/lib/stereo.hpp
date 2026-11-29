@@ -1,6 +1,7 @@
 #pragma once
 
 #include "webgpu/gpu.hpp"
+#include "webgpu/rrm.hpp"
 
 #include <array>
 #include <cstdint>
@@ -17,7 +18,23 @@ struct EyeImage {
   // The layer of `texture` this eye is, under multiview (gfx/stereo_multiview.hpp); `view` is that
   // layer's, so a draw needs nothing more, a copy its origin.
   uint32_t layer = 0;
+  // Drawn through its target's rasterization rate map (pending_eye_rate_map): the texture holds the
+  // map's warped layout, which the host reads back through the same map.
+  bool rateMapped = false;
 };
+
+// The Apple Vision Pro's foveated eyes (aurora/metal_interop.h): the rasterization rate map the host
+// gave an eye's target, its logical screen, and the physical size it lays that screen out in.
+struct EyeRateMap {
+  webgpu::rrm::MapRef map;
+  uint32_t logicalWidth = 0;
+  uint32_t logicalHeight = 0;
+  uint32_t physicalWidth = 0;
+  uint32_t physicalHeight = 0;
+};
+// The map of `eye`'s target while frameToken's targets are pending, retained for the caller. False
+// without one: no Metal bridge, another frame pending, or a uniform eye.
+bool pending_eye_rate_map(uint64_t frameToken, uint32_t eye, EyeRateMap& out) noexcept;
 
 struct SinkFrame {
   uint64_t frameToken = 0;

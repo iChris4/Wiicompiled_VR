@@ -140,6 +140,7 @@ drops the connection (the script retries).
 | Add or remove Retro Rewind | Run the script with or without `--retro-rewind download` (the game is retranslated) |
 | Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. Run `--retro-rewind download --retranslate`, then press **Update to** *version* under the launcher's Retro Rewind pack, which downloads only what changed |
 | Change graphics or controls | The launcher's **Settings** tab, or `Config.toml` in the Files app (On My Apple Vision Pro > WiiCompiled Vision > WiiCompiled) |
+| Sharper races | **Settings > Headset > Foveated rendering**: the part of the race you look at is drawn in more detail. **Render resolution** then sets visionOS's render quality; lower it if races stutter |
 | Make, change or share a Mii | The launcher's **Miis** tab (it imports and exports `.mii` files); then in the game, **License Settings > Change Mii** |
 | See your friend code, VR and VR history | The launcher's **Profiles** tab, once you have played Retro Rewind |
 | Move your profile to or from another device | **Profiles > Export…** and **Import…**: one zip with the saves, the Miis and the console identity. Play online with it on one device at a time |

@@ -226,7 +226,44 @@ fragment float4 layer_fragment_opaque(VertexOut in [[stage_in]], texture2d<float
                                       sampler s [[sampler(0)]]) {
     return float4(image.sample(s, in.uv).rgb, 1.0);
 }
+
+// An eye drawn through a rasterization rate map (a foveated layer) is warped: its texture holds
+// the map's logical screen at full density where the wearer looked and coarser around it. The
+// layer's coordinate (uvRect is the whole image, 0..1) is a point of that screen, which the map's
+// decoder turns into the physical pixel holding it.
+struct RateMapImage {
+    float2 screenSize;  // the logical screen, in pixels
+    float2 physicalMax; // the centre of the last physical pixel the map lays it out in
+    float2 texelSize;   // 1 / the texture's size
+};
+
+static float2 rate_mapped_uv(float2 uv, constant rasterization_rate_map_data& map, constant RateMapImage& image) {
+    rasterization_rate_map_decoder decoder(map);
+    const float2 physical = decoder.map_screen_to_physical_coordinates(uv * image.screenSize);
+    // Kept off the texels beyond the physical size, which the eye never draws.
+    return clamp(physical, float2(0.5), image.physicalMax) * image.texelSize;
+}
+
+fragment float4 layer_fragment_mapped(VertexOut in [[stage_in]], texture2d<float> image [[texture(0)]],
+                                      sampler s [[sampler(0)]],
+                                      constant rasterization_rate_map_data& map [[buffer(0)]],
+                                      constant RateMapImage& mapped [[buffer(1)]]) {
+    return image.sample(s, rate_mapped_uv(in.uv, map, mapped));
+}
+
+fragment float4 layer_fragment_opaque_mapped(VertexOut in [[stage_in]], texture2d<float> image [[texture(0)]],
+                                             sampler s [[sampler(0)]],
+                                             constant rasterization_rate_map_data& map [[buffer(0)]],
+                                             constant RateMapImage& mapped [[buffer(1)]]) {
+    return float4(image.sample(s, rate_mapped_uv(in.uv, map, mapped)).rgb, 1.0);
+}
 )MSL";
+
+struct RateMapImage {
+    simd_float2 screenSize;
+    simd_float2 physicalMax;
+    simd_float2 texelSize;
+};
 
 struct Uniforms {
     simd_float4x4 mvp;
@@ -386,6 +423,18 @@ void Compositor::SetLayerRenderer(cp_layer_renderer_t renderer) {
     }
     m_renderer = renderer;
     m_viewsSeen = false;
+    // The rate maps stay until the new space's first drawable replaces them, so the writer's eyes
+    // keep their size from one race's space to the next; an older map still decodes what it drew.
+}
+
+id<MTLRasterizationRateMap> Compositor::NewestRateMap(size_t view) {
+    std::lock_guard lock(m_mutex);
+    return view < m_rateMaps.size() ? m_rateMaps[view] : nil;
+}
+
+bool Compositor::Foveated() {
+    std::lock_guard lock(m_mutex);
+    return m_rateMaps[0] != nil;
 }
 
 cp_layer_renderer_t Compositor::LayerRenderer() const noexcept {
@@ -461,6 +510,14 @@ bool Compositor::EnsurePipelines(MTLPixelFormat color, MTLPixelFormat depth) {
                      (error != nil ? error.localizedDescription.UTF8String : "unknown"));
         return false;
     }
+    descriptor.fragmentFunction = [library newFunctionWithName:@"layer_fragment_opaque_mapped"];
+    descriptor.label = @"WiiCompiled rate-mapped layer (opaque)";
+    m_opaqueMappedPipeline = [m_device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (m_opaqueMappedPipeline == nil) {
+        SetLastError(std::string("compositor rate-mapped pipeline failed: ") +
+                     (error != nil ? error.localizedDescription.UTF8String : "unknown"));
+        return false;
+    }
     // Premultiplied source-alpha blending, the OpenXR layer flag's semantics.
     descriptor.fragmentFunction = [library newFunctionWithName:@"layer_fragment"];
     descriptor.colorAttachments[0].blendingEnabled = YES;
@@ -472,6 +529,14 @@ bool Compositor::EnsurePipelines(MTLPixelFormat color, MTLPixelFormat depth) {
     m_blendPipeline = [m_device newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if (m_blendPipeline == nil) {
         SetLastError(std::string("compositor blend pipeline failed: ") +
+                     (error != nil ? error.localizedDescription.UTF8String : "unknown"));
+        return false;
+    }
+    descriptor.fragmentFunction = [library newFunctionWithName:@"layer_fragment_mapped"];
+    descriptor.label = @"WiiCompiled rate-mapped layer (blended)";
+    m_blendMappedPipeline = [m_device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (m_blendMappedPipeline == nil) {
+        SetLastError(std::string("compositor rate-mapped blend pipeline failed: ") +
                      (error != nil ? error.localizedDescription.UTF8String : "unknown"));
         return false;
     }
@@ -737,19 +802,24 @@ void Compositor::ReadViewGeometry(cp_drawable_t drawable) {
             geometry.width = static_cast<uint32_t>(texture.width);
             geometry.height = static_cast<uint32_t>(texture.height);
         }
-        if (id<MTLRasterizationRateMap> rateMap = RateMapFor(drawable, textureIndex)) {
-            // A foveated layer's viewport is the map's logical screen, more pixels than a
-            // uniform eye image should have: that image keeps the size an unfoveated layer
-            // has on this headset, or the map's physical size where that is larger.
+        id<MTLRasterizationRateMap> rateMap = RateMapFor(drawable, textureIndex);
+        // The writer draws its next eyes through these (xr_visionos_view_rate_map).
+        m_rateMaps[i] = rateMap;
+        if (rateMap != nil) {
+            // A foveated layer's viewport is the map's logical screen, more pixels than an eye
+            // image should have. The eye is as large as the drawable's texture instead, which the
+            // layer allocates for its maximum render quality: every physical size its maps can
+            // take fits in it.
+            id<MTLTexture> texture = cp_drawable_get_color_texture(drawable, textureIndex);
             const MTLSize physical = [rateMap physicalSizeForLayer:0];
-            geometry.width = std::max(static_cast<uint32_t>(physical.width), std::min(geometry.width, kDefaultEyeWidth));
-            geometry.height =
-                std::max(static_cast<uint32_t>(physical.height), std::min(geometry.height, kDefaultEyeHeight));
+            geometry.width = static_cast<uint32_t>(std::max<NSUInteger>(texture.width, physical.width));
+            geometry.height = static_cast<uint32_t>(std::max<NSUInteger>(texture.height, physical.height));
         }
         geometry.valid = true;
     }
     if (count == 1) {
         m_views[1] = m_views[0];
+        m_rateMaps[1] = m_rateMaps[0];
     }
     m_viewsSeen = true;
 }
@@ -851,7 +921,34 @@ bool Compositor::BeginFrame() {
     m_timing = cp_drawable_get_frame_timing(drawable);
     m_lastPresentationNanos = CpTimeToNanos(cp_frame_timing_get_presentation_time(m_timing));
     ReadViewGeometry(drawable);
+    ApplyRenderQuality(m_frameRenderer != nullptr ? m_frameRenderer : m_renderer);
     return true;
+}
+
+// A foveated layer's eyes are as large as its rate maps' physical size, which visionOS 26 sets from
+// the layer's render quality. The render scale multiplies the system's default quality, so 1.0
+// gives the size visionOS picks itself and lower values cheaper eyes, still at full density where
+// the wearer looks relative to the rest. The layer's configured maximum (ImmersiveGameView.swift)
+// caps it. Asked again for each new layer renderer (a new space) and whenever the scale changes.
+void Compositor::ApplyRenderQuality(cp_layer_renderer_t renderer) {
+    const float defaultQuality = m_defaultRenderQuality.load();
+    if (renderer == nullptr || defaultQuality <= 0.0f || m_rateMaps[0] == nil) {
+        return;
+    }
+    if (__builtin_available(visionOS 26.0, *)) {
+        const float maxQuality =
+            cp_layer_renderer_configuration_get_max_render_quality(cp_layer_renderer_get_configuration(renderer));
+        const float ceiling = maxQuality > 0.0f ? std::min(maxQuality, 1.0f) : 1.0f;
+        const float quality = std::clamp(defaultQuality * m_renderScale.load(), 0.0f, ceiling);
+        if (renderer == m_qualityRenderer && std::fabs(quality - m_appliedRenderQuality) < 0.001f) {
+            return;
+        }
+        m_qualityRenderer = renderer;
+        m_appliedRenderQuality = quality;
+        cp_layer_renderer_set_render_quality(renderer, quality);
+        Log("render quality %.3f (the default %.3f times the render scale %.2f, at most %.3f)", quality,
+            defaultQuality, m_renderScale.load(), ceiling);
+    }
 }
 
 void Compositor::PresentEmpty(cp_frame_t frame, cp_drawable_t drawable, bool alphaBlend) {
@@ -1057,13 +1154,19 @@ void Compositor::DrawLayers(cp_drawable_t drawable, id<MTLCommandBuffer> command
                 continue;
             }
             Uniforms uniforms{};
-            const float u0 = static_cast<float>(image.rect.offset.x) / static_cast<float>(image.texture.width);
-            const float v0 = static_cast<float>(image.rect.offset.y) / static_cast<float>(image.texture.height);
-            const float u1 = static_cast<float>(image.rect.offset.x + image.rect.extent.width) /
-                             static_cast<float>(image.texture.width);
-            const float v1 = static_cast<float>(image.rect.offset.y + image.rect.extent.height) /
-                             static_cast<float>(image.texture.height);
-            uniforms.uvRect = simd_make_float4(u0, v0, u1, v1);
+            const bool rateMapped = image.rateMap != nil && image.rateMapData != nil;
+            if (rateMapped) {
+                // The map's logical screen is the whole eye, wherever in the texture it landed.
+                uniforms.uvRect = simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f);
+            } else {
+                const float u0 = static_cast<float>(image.rect.offset.x) / static_cast<float>(image.texture.width);
+                const float v0 = static_cast<float>(image.rect.offset.y) / static_cast<float>(image.texture.height);
+                const float u1 = static_cast<float>(image.rect.offset.x + image.rect.extent.width) /
+                                 static_cast<float>(image.texture.width);
+                const float v1 = static_cast<float>(image.rect.offset.y + image.rect.extent.height) /
+                                 static_cast<float>(image.texture.height);
+                uniforms.uvRect = simd_make_float4(u0, v0, u1, v1);
+            }
             if (layer.kind == ComposedLayer::Kind::Projection) {
                 // The eye was rendered from image.worldFromLayer with image.fov. The image
                 // is placed in the world where that frustum cuts a plane
@@ -1091,7 +1194,22 @@ void Compositor::DrawLayers(cp_drawable_t drawable, id<MTLCommandBuffer> command
                 uniforms.mvp = simd_mul(projection, simd_mul(viewFromWorld, simd_mul(worldFromQuad, quadScale)));
                 uniforms.constantDepth = -1.0f;
             }
-            [encoder setRenderPipelineState:layer.alphaBlend ? m_blendPipeline : m_opaquePipeline];
+            if (rateMapped) {
+                const MTLSize screen = image.rateMap.screenSize;
+                const MTLSize physical = [image.rateMap physicalSizeForLayer:0];
+                const RateMapImage mapped{
+                    .screenSize = simd_make_float2(static_cast<float>(screen.width), static_cast<float>(screen.height)),
+                    .physicalMax = simd_make_float2(static_cast<float>(physical.width) - 0.5f,
+                                                    static_cast<float>(physical.height) - 0.5f),
+                    .texelSize = simd_make_float2(1.0f / static_cast<float>(image.texture.width),
+                                                  1.0f / static_cast<float>(image.texture.height)),
+                };
+                [encoder setRenderPipelineState:layer.alphaBlend ? m_blendMappedPipeline : m_opaqueMappedPipeline];
+                [encoder setFragmentBuffer:image.rateMapData offset:0 atIndex:0];
+                [encoder setFragmentBytes:&mapped length:sizeof(mapped) atIndex:1];
+            } else {
+                [encoder setRenderPipelineState:layer.alphaBlend ? m_blendPipeline : m_opaquePipeline];
+            }
             [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
             [encoder setFragmentTexture:image.texture atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];

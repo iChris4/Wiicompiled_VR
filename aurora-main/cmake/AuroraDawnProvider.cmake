@@ -276,6 +276,9 @@ elseif (_aurora_dawn_provider STREQUAL "package")
   # The same package exports the Vulkan entry points of include/aurora/dawn_vulkan_abi.h, which
   # the Quest's direct presentation calls (lib/webgpu/vulkan_direct_interop.cpp).
   set(AURORA_DAWN_VULKAN_ABI 0 PARENT_SCOPE)
+  # The Apple Vision Pro's package (visionos/Build-VisionOSDawn.sh) carries the Metal patch's
+  # rasterization rate map ABI instead (include/aurora/dawn_rrm_abi.h).
+  set(AURORA_DAWN_RRM_ABI 0 PARENT_SCOPE)
   if (EXISTS "${_dawn_pkg_dir}/aurora-dawn.json")
     # A rebuilt package (a new ABI version) must reconfigure, or the compile definitions below go stale.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dawn_pkg_dir}/aurora-dawn.json")
@@ -291,6 +294,12 @@ elseif (_aurora_dawn_provider STREQUAL "package")
     if (NOT _aurora_dawn_manifest_error AND _aurora_dawn_vulkan_abi GREATER 0)
       set(AURORA_DAWN_VULKAN_ABI ${_aurora_dawn_vulkan_abi} PARENT_SCOPE)
       message(STATUS "aurora: Dawn package carries the Vulkan interop ABI ${_aurora_dawn_vulkan_abi}")
+    endif ()
+    string(JSON _aurora_dawn_rrm_abi ERROR_VARIABLE _aurora_dawn_manifest_error
+      GET "${_aurora_dawn_manifest}" AuroraRrmAbi)
+    if (NOT _aurora_dawn_manifest_error AND _aurora_dawn_rrm_abi GREATER 0)
+      set(AURORA_DAWN_RRM_ABI ${_aurora_dawn_rrm_abi} PARENT_SCOPE)
+      message(STATUS "aurora: Dawn package carries the rasterization rate map ABI ${_aurora_dawn_rrm_abi}")
     endif ()
   endif ()
 

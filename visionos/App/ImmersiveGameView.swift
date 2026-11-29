@@ -63,5 +63,17 @@ struct GameLayerConfiguration: CompositorLayerConfiguration {
         configuration.isFoveationEnabled = foveated
         NSLog("[mkw-visionos] layer: foveation %@ (asked for %@, supported %@)", foveated ? "on" : "off",
               wanted ? "on" : "off", capabilities.supportsFoveation ? "yes" : "no")
+        // visionOS 26: a foveated layer's render quality sets its rate maps' physical size, and so
+        // what the eyes cost. The provider asks for the default quality times [vr] render_scale; the
+        // layer is allocated for the default, or for more when the scale is above 1 (memory the
+        // drawables take whatever quality is asked later).
+        if foveated, #available(visionOS 26.0, *) {
+            let base = capabilities.defaultRenderQuality.rawValue
+            let scale = GameLibrary.shared?.renderScale ?? 1
+            configuration.maxRenderQuality = .init(rawValue: min(1, base * max(scale, 1)))
+            GameLibrary.shared?.setDefaultRenderQuality(base)
+            NSLog("[mkw-visionos] layer: default render quality %.3f, maximum %.3f", base,
+                  configuration.maxRenderQuality.rawValue)
+        }
     }
 }

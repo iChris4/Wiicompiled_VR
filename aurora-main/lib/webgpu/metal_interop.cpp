@@ -108,6 +108,14 @@ struct PendingTarget {
   int64_t metalPixelFormat = AURORA_MTL_PIXEL_FORMAT_INVALID;
   void* acquireEvent = nullptr; // retained while pending
   uint64_t acquireValue = 0;
+  // A foveated eye's id<MTLRasterizationRateMap>, retained while pending, and its sizes.
+  void* rateMap = nullptr;
+  uint32_t logicalWidth = 0;
+  uint32_t logicalHeight = 0;
+  uint32_t physicalWidth = 0;
+  uint32_t physicalHeight = 0;
+  // Set at encode: the eye was drawn through rateMap.
+  bool rateMapped = false;
 };
 
 class StereoBridge final {
@@ -170,6 +178,23 @@ public:
       if (target.acquireEvent != nullptr) {
         CFRetain(static_cast<CFTypeRef>(target.acquireEvent));
       }
+      // Only an eye can be foveated, and only into a surface that holds the map's physical size.
+      void* rateMap = index < kPanelIndex ? target.rasterizationRateMap : nullptr;
+      if (rateMap != nullptr && (target.logicalWidth == 0 || target.logicalHeight == 0 || target.physicalWidth == 0 ||
+                                 target.physicalHeight == 0 || target.physicalWidth > target.width ||
+                                 target.physicalHeight > target.height)) {
+        static bool logged = false;
+        if (!logged) {
+          logged = true;
+          Log.error("Eye {}'s rate map ({}x{} in {}x{}) does not fit its {}x{} surface; drawing it uniform", index,
+                    target.logicalWidth, target.logicalHeight, target.physicalWidth, target.physicalHeight,
+                    target.width, target.height);
+        }
+        rateMap = nullptr;
+      }
+      if (rateMap != nullptr) {
+        CFRetain(static_cast<CFTypeRef>(rateMap));
+      }
       m_targets[index] = {
           .surface = static_cast<IOSurfaceRef>(target.ioSurface),
           .width = target.width,
@@ -177,6 +202,11 @@ public:
           .metalPixelFormat = target.metalPixelFormat,
           .acquireEvent = target.acquireEvent,
           .acquireValue = target.acquireValue,
+          .rateMap = rateMap,
+          .logicalWidth = rateMap != nullptr ? target.logicalWidth : 0u,
+          .logicalHeight = rateMap != nullptr ? target.logicalHeight : 0u,
+          .physicalWidth = rateMap != nullptr ? target.physicalWidth : 0u,
+          .physicalHeight = rateMap != nullptr ? target.physicalHeight : 0u,
       };
       m_images[m_imageCount++] = index;
     };
@@ -206,6 +236,27 @@ public:
     return false;
   }
 
+  // pending_eye_rate_map: the eye's map while frameToken is pending, retained for the caller.
+  bool EyeRateMap(uint64_t token, uint32_t eye, stereo::EyeRateMap& out) noexcept {
+    std::lock_guard lock(m_mutex);
+    if (!m_framePending || token == 0 || token != m_frameToken || eye >= m_targetCount) {
+      return false;
+    }
+    const PendingTarget& target = m_targets[eye];
+    if (target.rateMap == nullptr) {
+      return false;
+    }
+    CFRetain(static_cast<CFTypeRef>(target.rateMap));
+    out = {
+        .map = webgpu::rrm::MapRef::adopt(target.rateMap),
+        .logicalWidth = target.logicalWidth,
+        .logicalHeight = target.logicalHeight,
+        .physicalWidth = target.physicalWidth,
+        .physicalHeight = target.physicalHeight,
+    };
+    return true;
+  }
+
   void Submitted(const stereo::SinkFrame& frame) noexcept {
     std::lock_guard lock(m_mutex);
     if (!m_framePending || !m_encoded || frame.frameToken != m_frameToken) {
@@ -213,6 +264,9 @@ public:
     }
     Releases releases{};
     const bool success = EndAccessLocked(releases);
+    for (uint32_t n = 0; n < m_imageCount; ++n) {
+      releases[n].rateMapped = m_targets[m_images[n]].rateMapped;
+    }
     NotifyLocked(frame.frameToken, success, true, releases);
     ClearFrameLocked();
   }
@@ -337,6 +391,12 @@ private:
         }
       } else {
         sources[eye] = frame.eyes[eye];
+        // The replay only draws through a map this target carried (pending_eye_rate_map).
+        if (sources[eye].rateMapped && m_targets[eye].rateMap == nullptr) {
+          Log.error("Stereo eye {} was drawn through a rate map its target did not carry", eye);
+          return false;
+        }
+        m_targets[eye].rateMapped = sources[eye].rateMapped;
       }
       imports[eye] = EnsureImport(eye, sources[eye]);
       if (imports[eye] == nullptr) {
@@ -405,7 +465,14 @@ private:
           .origin = {},
           .aspect = wgpu::TextureAspect::All,
       };
-      const wgpu::Extent3D extent{sources[eye].size.width, sources[eye].size.height, 1};
+      // A rate-mapped eye only holds its map's physical size, in the texture's top-left corner; a
+      // lower render quality copies less.
+      const auto& target = m_targets[eye];
+      const wgpu::Extent3D extent =
+          target.rateMapped
+              ? wgpu::Extent3D{std::min(target.physicalWidth, sources[eye].size.width),
+                               std::min(target.physicalHeight, sources[eye].size.height), 1}
+              : wgpu::Extent3D{sources[eye].size.width, sources[eye].size.height, 1};
       encoder.CopyTextureToTexture(&source, &destination, &extent);
       m_encodedImports[eye] = imports[eye];
     }
@@ -432,7 +499,7 @@ private:
   bool EndAccessLocked(Releases& releases) noexcept {
     bool success = true;
     for (auto& release : releases) {
-      release = {.releaseEvent = nullptr, .releaseValue = 0};
+      release = {.releaseEvent = nullptr, .releaseValue = 0, .rateMapped = false};
     }
     for (uint32_t n = 0; n < m_imageCount; ++n) {
       const uint32_t eye = m_images[n];
@@ -518,6 +585,7 @@ private:
   void ClearFrameLocked() noexcept {
     for (auto& target : m_targets) {
       release_event(target.acquireEvent);
+      release_event(target.rateMap);
       target = {};
     }
     m_encodedImports = {};
@@ -572,6 +640,13 @@ void sink_submitted(const stereo::SinkFrame& frame, void* userdata) noexcept {
 
 } // namespace
 } // namespace aurora::metal_interop
+
+namespace aurora::stereo {
+bool pending_eye_rate_map(uint64_t frameToken, uint32_t eye, EyeRateMap& out) noexcept {
+  using namespace aurora::metal_interop;
+  return g_bridge && g_bridge->EyeRateMap(frameToken, eye, out);
+}
+} // namespace aurora::stereo
 
 bool aurora_metal_get_native_handles(AuroraMetalNativeHandles* handles) {
   if (handles == nullptr) {
@@ -650,6 +725,10 @@ bool aurora_metal_disable_stereo_bridge() {
 }
 
 #else
+
+namespace aurora::stereo {
+bool pending_eye_rate_map(uint64_t, uint32_t, EyeRateMap&) noexcept { return false; }
+} // namespace aurora::stereo
 
 bool aurora_metal_get_native_handles(AuroraMetalNativeHandles* handles) {
   if (handles != nullptr) {

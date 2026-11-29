@@ -81,6 +81,36 @@ XrResult xr_visionos_swapchain_image_acquire_fence(XrSwapchain swapchain, uint32
 XrResult xr_visionos_swapchain_image_set_release_fence(XrSwapchain swapchain, uint32_t index, void* event,
                                                        uint64_t value);
 
+// A foveated layer ([vr] foveation, visionos/App/ImmersiveGameView.swift): the
+// id<MTLRasterizationRateMap> the newest frame's drawable has for `view`, which
+// the writer draws that eye through, retained for the caller (CFRelease it), with
+// its logical screen and physical size. `*map` is NULL on a uniform layer, or
+// before the session's first drawable.
+XrResult xr_visionos_view_rate_map(XrSession session, uint32_t view, void** map, uint32_t* logical_width,
+                                   uint32_t* logical_height, uint32_t* physical_width, uint32_t* physical_height);
+
+// Whether the session's drawables come with rate maps, as the newest one did.
+XrResult xr_visionos_session_foveated(XrSession session, bool* foveated);
+
+// visionOS 26 and later, a foveated layer: the system's default render quality,
+// from the layer capabilities the app configures the layer with, which
+// xr_visionos_set_render_scale multiplies. 0 (the default) leaves the quality
+// alone.
+void xr_visionos_set_default_render_quality(float quality);
+
+// The [vr] render_scale, every pacing cycle. On a foveated layer it drives the
+// layer's render quality (cp_layer_renderer_set_render_quality): the default
+// quality times the scale, up to the maximum the layer was configured with. The
+// quality sets the rate maps' physical size, and with it the eyes' GPU cost; the
+// system eases into a new one.
+void xr_visionos_set_render_scale(float scale);
+
+// Before xrReleaseSwapchainImage, with the release fence: the rate map the writer
+// drew the image through, so the compositor reads the warped image back through
+// it, or NULL for a uniform image. Borrowed; the provider retains it until the
+// image's next write.
+XrResult xr_visionos_swapchain_image_set_rate_map(XrSwapchain swapchain, uint32_t index, void* map);
+
 // Whether the next frames blend their layers over the room (the drawable is
 // cleared transparent, so a mixed-immersion space shows the surroundings around
 // the virtual screen and the immersive window) or are opaque. Read at xrEndFrame.

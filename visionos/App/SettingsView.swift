@@ -141,7 +141,7 @@ struct SettingsView: View {
     private var headset: some View {
         Section("Headset") {
             SliderRow(title: "Headset render scale",
-                      help: "Scales the eye resolution the Vision Pro recommends. Higher is sharper and costs GPU time; lower it if races stutter.",
+                      help: "Scales the eye resolution the Vision Pro recommends. Higher is sharper and costs GPU time; lower it if races stutter. With foveated rendering it sets the Vision Pro's render quality instead, which has a floor: the lowest values all look alike.",
                       range: 0.25...2.0, step: 0.05, format: { String(format: "%.2fx", $0) },
                       value: numberBinding("vr", "render_scale", in: 0.25...2.0, default: 1.0))
             // [vr] foveation: the Quest's levels choose its own rings; here the system decides.

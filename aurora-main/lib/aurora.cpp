@@ -18,6 +18,7 @@
 #include "stereo_overlay.hpp"
 #include "webgpu/fdm.hpp"
 #include "webgpu/gpu.hpp"
+#include "webgpu/rrm.hpp"
 #include "webgpu/metalfx.hpp"
 #include <webgpu/webgpu_cpp.h>
 #endif
@@ -688,6 +689,10 @@ struct StereoEyeTarget {
   wgpu::TextureView foveatedView;
   uint64_t densityMap = 0;
   std::array<int32_t, 7> densityKey{};
+  // The Apple Vision Pro's foveated eyes: a second view of `color`, which the patched Dawn draws
+  // through each frame's rasterization rate map (webgpu/rrm.hpp). `color` itself is never bound, so
+  // the uniform paths (the virtual screen, the immersive window) are untouched.
+  wgpu::TextureView rateMapView;
 
   const webgpu::TextureWithSampler& output() const noexcept { return resolvedColor.texture ? resolvedColor : color; }
 };
@@ -715,6 +720,11 @@ void release_eye_density_map(StereoEyeTarget& target) noexcept {
     target.densityMap = 0;
   }
   target.densityKey = {};
+  // Likewise a rate map's binding holds its view.
+  if (target.rateMapView) {
+    webgpu::rrm::bind(target.rateMapView, nullptr, 0, 0);
+    target.rateMapView = {};
+  }
 }
 
 // The eye targets outlive a frame, so the mirror samples them through a bind
@@ -844,6 +854,59 @@ void ensure_stereo_eye_target(uint32_t eyeIndex, uint32_t width, uint32_t height
   target.samples = samples;
   target.colorFormat = target.color.format;
   target.depthFormat = target.depth.format;
+}
+
+// The Apple Vision Pro's foveated eyes: when the host gave this eye's target of frameToken a
+// rasterization rate map (a foveated layer, aurora/metal_interop.h), the eye is drawn through it in
+// the map's logical screen, into the top-left physical size of its texture. Otherwise it stays
+// uniform. The binding is taken again when the eye is encoded (gfx::render_stereo_eye).
+void attach_eye_rate_map(uint32_t eyeIndex, uint64_t frameToken, gfx::ReplayTarget& replayTarget) {
+  auto& target = g_stereoEyeTargets[eyeIndex];
+  stereo::EyeRateMap map;
+  if (target.samples > 1 || !webgpu::rrm::available() ||
+      !stereo::pending_eye_rate_map(frameToken, eyeIndex, map)) {
+    return;
+  }
+  const auto& size = target.color.size;
+  static bool refusalLogged = false;
+  if (map.physicalWidth > size.width || map.physicalHeight > size.height) {
+    if (!std::exchange(refusalLogged, true)) {
+      Log.error("{} eye: its {}x{} texture cannot hold the rate map's {}x{} physical size; drawing it uniform",
+                eyeIndex == 0 ? "Left" : "Right", size.width, size.height, map.physicalWidth, map.physicalHeight);
+    }
+    return;
+  }
+  if (!target.rateMapView) {
+    const wgpu::TextureViewDescriptor descriptor{
+        .label = eyeIndex == 0 ? "Rate-mapped left eye" : "Rate-mapped right eye",
+        .usage = wgpu::TextureUsage::RenderAttachment,
+    };
+    target.rateMapView = target.color.texture.CreateView(&descriptor);
+  }
+  if (!webgpu::rrm::bind(target.rateMapView, map.map.get(), map.logicalWidth, map.logicalHeight)) {
+    if (!std::exchange(refusalLogged, true)) {
+      Log.error("{} eye: Dawn refused its rate map ({}x{} in {}x{} of a {}x{} texture); drawing it uniform",
+                eyeIndex == 0 ? "Left" : "Right", map.logicalWidth, map.logicalHeight, map.physicalWidth,
+                map.physicalHeight, size.width, size.height);
+    }
+    return;
+  }
+  // Logged when the sizes change, at most once a second: a new render quality eases in over many
+  // frames.
+  static std::array<std::array<uint32_t, 4>, AURORA_STEREO_EYE_COUNT> logged{};
+  static std::array<uint64_t, AURORA_STEREO_EYE_COUNT> loggedAt{};
+  const std::array<uint32_t, 4> sizes{map.logicalWidth, map.logicalHeight, map.physicalWidth, map.physicalHeight};
+  const uint64_t now = steady_now_ns();
+  if (logged[eyeIndex] != sizes && (loggedAt[eyeIndex] == 0 || now - loggedAt[eyeIndex] >= 1'000'000'000ull)) {
+    logged[eyeIndex] = sizes;
+    loggedAt[eyeIndex] = now;
+    Log.info("{} eye drawn through rate maps: a {}x{} logical screen in {}x{} of its {}x{} texture",
+             eyeIndex == 0 ? "Left" : "Right", map.logicalWidth, map.logicalHeight, map.physicalWidth,
+             map.physicalHeight, size.width, size.height);
+  }
+  replayTarget.colorView = target.rateMapView;
+  replayTarget.size = {map.logicalWidth, map.logicalHeight, 1};
+  replayTarget.rateMap = std::move(map.map);
 }
 
 // The view an immersive eye's passes render through while foveated, or none. The eye's fragment
@@ -1104,6 +1167,7 @@ gfx::StereoReplayFrame make_stereo_replay_frame(const AuroraStereoFrame& input, 
     // view then changes with every head movement and would rebuild the density map each frame.
     if (!replay.multiview && input.mode == AURORA_STEREO_FRAME_IMMERSIVE_REPLAY && !input.window) {
       view.target.foveatedColorView = foveated_eye_view(eye, input.eyes[eye]);
+      attach_eye_rate_map(eye, input.frameToken, view.target);
     }
     std::memcpy(&view.projection, input.eyes[eye].projection, sizeof(view.projection));
     std::memcpy(&view.viewFromCenter, input.eyes[eye].viewFromCenter, sizeof(view.viewFromCenter));
@@ -1126,6 +1190,13 @@ gfx::StereoReplayFrame make_stereo_replay_frame(const AuroraStereoFrame& input, 
                                      : mirroredFromCenter;
   }
   return replay;
+}
+
+// The view an immersive eye was drawn through, which the overlays then go into: the rate-mapped one
+// (attach_eye_rate_map), whose passes draw in the map's logical screen, or the eye's output.
+const wgpu::TextureView& drawn_eye_view(const gfx::StereoReplayFrame& replay, uint32_t eye) {
+  const auto& target = replay.eyes[eye].target;
+  return target.rateMap ? target.colorView : g_stereoEyeTargets[eye].output().view;
 }
 
 void encode_virtual_screen_eye(wgpu::CommandEncoder& encoder, const webgpu::PresentSource& source, uint32_t eyeIndex) {
@@ -1164,8 +1235,11 @@ struct PendingStereoSink {
   void* userdata = nullptr;
 };
 
+// `replay` is the immersive replay the eyes were just drawn from, if any: it says which were drawn
+// through a rate map.
 std::optional<PendingStereoSink> run_stereo_sink(wgpu::CommandEncoder& encoder, uint64_t frameToken,
-                                                 uint32_t logicalFrame, AuroraStereoFrameMode mode) noexcept {
+                                                 uint32_t logicalFrame, AuroraStereoFrameMode mode,
+                                                 const gfx::StereoReplayFrame* replay) noexcept {
   StereoSinkRegistration registration;
   {
     std::lock_guard lock(g_stereoRegistrationMutex);
@@ -1188,6 +1262,8 @@ std::optional<PendingStereoSink> run_stereo_sink(wgpu::CommandEncoder& encoder, 
         .size = output.size,
         .format = output.format,
         .layer = g_multiviewEyeTargets.active ? eye : 0u,
+        .rateMapped = mode == AURORA_STEREO_FRAME_IMMERSIVE_REPLAY && replay != nullptr &&
+                      static_cast<bool>(replay->eyes[eye].target.rateMap),
     };
   }
   if (!registration.callback(encoder, frame, registration.userdata)) {
@@ -2536,10 +2612,11 @@ void run_retained_stereo_frame(gfx::SealedFrame& sealedFrame) noexcept {
       gfx::render_stereo_eye(sealedFrame, encoder, replay, eye, false);
     }
     // The panel texture from the last sealed frame; its draw data is not ours to touch here.
-    stereo_overlay::composite_immersive(encoder, g_stereoEyeTargets[eye].output().view, replay.eyes[eye].projection,
+    stereo_overlay::composite_immersive(encoder, drawn_eye_view(replay, eye), replay.eyes[eye].projection,
                                         replay.eyes[eye].viewFromCenter, eye);
   }
-  const auto sink = run_stereo_sink(encoder, input->frameToken, g_retainedStereo.logicalFrame, input->mode);
+  const auto sink =
+      run_stereo_sink(encoder, input->frameToken, g_retainedStereo.logicalFrame, input->mode, &replay);
   const auto buffer = encoder.Finish();
   std::lock_guard submitLock(g_queueSubmitMutex);
   g_queue.Submit(1, &buffer);
@@ -2836,7 +2913,7 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
         gfx::render_stereo_eye(sealedFrame, encoder, *ctx.stereoReplay, eye,
                                !ctx.retainStereo && eye + 1 == AURORA_STEREO_EYE_COUNT);
       }
-      stereo_overlay::composite_immersive(encoder, g_stereoEyeTargets[eye].output().view,
+      stereo_overlay::composite_immersive(encoder, drawn_eye_view(*ctx.stereoReplay, eye),
                                           ctx.stereoReplay->eyes[eye].projection,
                                           ctx.stereoReplay->eyes[eye].viewFromCenter, eye);
     }
@@ -2881,7 +2958,8 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
     }
   }
   if (stereoOutput) {
-    pendingStereoSink = run_stereo_sink(encoder, ctx.stereoFrameToken, ctx.logicalFrame, ctx.stereoFrameMode);
+    pendingStereoSink = run_stereo_sink(encoder, ctx.stereoFrameToken, ctx.logicalFrame, ctx.stereoFrameMode,
+                                        ctx.stereoReplay ? &*ctx.stereoReplay : nullptr);
   }
   auto pendingFrameCapture =
       encode_frame_capture(encoder, ctx.presentSource, nativeRenderLastPass == INT32_MAX);

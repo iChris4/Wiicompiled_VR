@@ -138,6 +138,10 @@ struct ComposedLayer {
         // Signalled after the compositor's read of the image, for the writer to wait on.
         id<MTLSharedEvent> readEvent = nil;
         uint64_t readValue = 0;
+        // An eye drawn through a rasterization rate map (a foveated layer): warped as the map
+        // lays it out, and read back through it with the map's parameter data. nil when uniform.
+        id<MTLRasterizationRateMap> rateMap = nil;
+        id<MTLBuffer> rateMapData = nil;
     };
     std::array<Image, kViewCount> images{};
     // Quad size in metres.
@@ -191,6 +195,16 @@ public:
     id<MTLDevice> Device() const noexcept { return m_device; }
     id<MTLCommandQueue> Queue() const noexcept { return m_queue; }
 
+    // A foveated layer: the rasterization rate map the newest frame's drawable has for a view, which
+    // the writer draws that eye through (xr_visionos_view_rate_map). nil on a uniform layer or
+    // before a drawable of this space was seen.
+    id<MTLRasterizationRateMap> NewestRateMap(size_t view);
+    // Whether this space's drawables come with rate maps, as the newest one did.
+    bool Foveated();
+    // xr_visionos_set_default_render_quality / xr_visionos_set_render_scale.
+    void SetDefaultRenderQuality(float quality) noexcept { m_defaultRenderQuality.store(quality); }
+    void SetRenderScale(float scale) noexcept { m_renderScale.store(scale); }
+
 private:
     Compositor();
     bool EnsureMetal();
@@ -199,6 +213,8 @@ private:
     void DrawLayers(cp_drawable_t drawable, id<MTLCommandBuffer> commandBuffer, const std::vector<ComposedLayer>& layers,
                     bool alphaBlend, const simd_float4x4& worldFromDevice);
     void PresentEmpty(cp_frame_t frame, cp_drawable_t drawable, bool alphaBlend);
+    // A foveated layer's render quality follows the render scale (BeginFrame, under m_mutex).
+    void ApplyRenderQuality(cp_layer_renderer_t renderer);
 
     mutable std::mutex m_mutex;
     cp_layer_renderer_t m_renderer = nullptr;
@@ -213,11 +229,21 @@ private:
     int64_t m_periodNanos = kDefaultDisplayPeriodNs;
     std::array<ViewGeometry, kViewCount> m_views{};
     bool m_viewsSeen = false;
+    // The newest drawable's rate map per view (ReadViewGeometry); nil on a uniform layer.
+    std::array<id<MTLRasterizationRateMap>, kViewCount> m_rateMaps{};
+    std::atomic<float> m_defaultRenderQuality{0.0f};
+    std::atomic<float> m_renderScale{1.0f};
+    // The quality last asked of a layer renderer, and of which one.
+    cp_layer_renderer_t m_qualityRenderer = nullptr;
+    float m_appliedRenderQuality = -1.0f;
 
     id<MTLDevice> m_device = nil;
     id<MTLCommandQueue> m_queue = nil;
     id<MTLRenderPipelineState> m_opaquePipeline = nil;
     id<MTLRenderPipelineState> m_blendPipeline = nil;
+    // The same for images drawn through a rate map, sampled through its decoder.
+    id<MTLRenderPipelineState> m_opaqueMappedPipeline = nil;
+    id<MTLRenderPipelineState> m_blendMappedPipeline = nil;
     id<MTLDepthStencilState> m_depthState = nil;
     id<MTLSamplerState> m_sampler = nil;
     MTLPixelFormat m_pipelineColor = MTLPixelFormatInvalid;
@@ -266,6 +292,10 @@ struct SwapchainImage {
     uint64_t writeValue = 0;
     // The compositor's last read of the image.
     uint64_t readValue = 0;
+    // Set by the writer before release: the rate map it drew the image through, and the map's
+    // parameter data for the composite's decoder (xr_visionos_swapchain_image_set_rate_map).
+    id<MTLRasterizationRateMap> rateMap = nil;
+    id<MTLBuffer> rateMapData = nil;
 };
 
 struct Swapchain {

@@ -70,13 +70,13 @@ the SDK is needed.
 
 | OpenXR | visionOS |
 | --- | --- |
-| Instance, system, `xrEnumerateViewConfigurationViews` | The `cp_layer_renderer_t` the app hands over (`xr_visionos_set_layer_renderer`); eye sizes from the first drawable's view texture map, 1888 x 1792 until one is seen. A foveated layer's viewport is its rate map's logical screen (4493 x 3604), so there the eye keeps 1888 x 1792, or the map's physical size where that is larger. |
+| Instance, system, `xrEnumerateViewConfigurationViews` | The `cp_layer_renderer_t` the app hands over (`xr_visionos_set_layer_renderer`); eye sizes from the first drawable's view texture map, 1888 x 1792 until one is seen. A foveated layer's viewport is its rate map's logical screen (4493 x 3604), so there the eye is as large as the drawable's texture, which the layer allocates for its maximum render quality. |
 | Session states | `cp_layer_renderer_get_state`: paused → `READY`/`SYNCHRONIZED` (should-render off), running → `VISIBLE`, `FOCUSED`, invalidated → `STOPPING`, `EXITING`. |
 | `xrWaitFrame` | `cp_layer_renderer_query_next_frame` + `cp_frame_predict_timing`; the predicted display time is the frame's presentation time, the period its measured cadence (11.1 ms until measured). That time is the slot the compositor shows the frame in, about 27 ms after it is begun, so the Metal backend marks it exact and VR interpolation's scene playback follows its steps even for an image rendered late (`exact_display_times`; OPENXR.md, "Scene playback"). |
-| `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until(optimal_input_time)`, `cp_frame_start_submission`, the drawable. |
+| `xrBeginFrame` | `cp_frame_end_update`, `cp_time_wait_until(optimal_input_time)`, `cp_frame_start_submission`, the drawable, whose rate maps (a foveated layer) are kept for the writer's next eyes (`xr_visionos_view_rate_map`). On visionOS 26 and later a foveated layer's render quality is set here, from the render scale (`xr_visionos_set_render_scale`). |
 | `xrLocateViews` | `cp_view_get_transform` (device-from-view) composed with the ARKit device anchor at the display time; the FOV from `cp_drawable_compute_projection`, which the runtime turns back into its own projection. |
-| `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; on a foveated layer each view's pass goes through the drawable's rasterization rate map for that view's texture, with no scissor; `cp_drawable_encode_present`, `cp_frame_end_submission`. |
-| Swapchains | Triple-buffered `IOSurface`s with an `MTLTexture` each (`XrSwapchainImageMetalMKW` in `runtime/include/vr/visionos/xr_visionos.h`). |
+| `xrEndFrame` | The provider *composites*: projection layers are drawn as full-view textured quads at a constant depth per eye, quad layers as world-placed quads; depth is written so the compositor can reproject; on a foveated layer each view's pass goes through the drawable's rasterization rate map for that view's texture, with no scissor, and an eye image drawn through a map of its own is sampled through that map's decoder; `cp_drawable_encode_present`, `cp_frame_end_submission`. |
+| Swapchains | Triple-buffered `IOSurface`s with an `MTLTexture` each (`XrSwapchainImageMetalMKW` in `runtime/include/vr/visionos/xr_visionos.h`). The writer tags each eye image with the rate map it was drawn through, or none, before releasing it (`xr_visionos_swapchain_image_set_rate_map`). |
 | Reference spaces | `LOCAL` and `STAGE` are the ARKit world origin, `VIEW` the device anchor. |
 | Actions | `xr_visionos_input.mm`: hand-tracking gestures. |
 | Time | `XrTime` is nanoseconds on the `mach_absolute_time` clock, the clock behind `cp_time_t`. |
@@ -581,7 +581,13 @@ with the Mac) for signing.
    translation made without the mod's `Code.pul`), then `translate-mod` and
    `emit-build-shards` with `--resolved-profile`/`--retro-cpp-dir`.
 2. **Build Dawn for the visionOS SDK** (once, cached under
-   `.scratch/visionos-dawn/`; compiles all of Dawn and Tint, Metal only):
+   `.scratch/visionos-dawn/`; compiles all of Dawn and Tint, Metal only). The
+   script applies Aurora's Metal patch first (`aurora-main/patches/dawn/apply_metal.py`,
+   the rate maps of foveated eyes), restoring the files it edits from the
+   source archive so an older patch never stays underneath; the patch's
+   sources are part of the cache key, and `aurora-dawn.json` records its ABI
+   version (`AuroraRrmAbi`), which `AuroraDawnProvider.cmake` turns into
+   `AURORA_DAWN_RRM`:
 
    ```bash
    visionos/Build-VisionOSDawn.sh            # device
@@ -598,7 +604,9 @@ with the Mac) for signing.
    runtime tree is a subdirectory of that project), builds
    `WiiCompiledVision.app` under `build-visionos/Release-xros/`, and with
    `--install` puts it on the paired headset with `devicectl`. `--open` opens
-   the generated Xcode project instead, for signing setup or debugging.
+   the generated Xcode project instead, for signing setup or debugging. The
+   Dawn package goes in by URL with its SHA-256, so a rebuilt package (a new
+   patch) replaces the copy FetchContent unpacked into the build folder.
    Retro Rewind is embedded whenever the translation has it;
    `--retro-rewind-dir` names the pack folder the mod was translated from, so
    the app knows which pack version to install on the headset
@@ -646,8 +654,10 @@ Memory Limit) are ordinary Xcode capabilities.
 Done on an Apple Silicon Mac with Xcode 27 (visionOS 27 SDK):
 
 - `visionos/Build-VisionOSDawn.sh` builds the pinned Dawn revision for
-  `CMAKE_SYSTEM_NAME=visionOS` unpatched (Metal only, 19 MB static archive,
-  Mach-O platform `xros`, `SharedTextureMemoryIOSurface` present).
+  `CMAKE_SYSTEM_NAME=visionOS` with Aurora's Metal patch (Metal only, 19 MB
+  static archive, Mach-O platform `xros`, `SharedTextureMemoryIOSurface`
+  present, `AuroraDawnRrmBind` and `AuroraDawnRrmVersion` exported); the patch
+  applies to pristine files and a second run changes nothing.
 - `cmake -S runtime -G Xcode -DCMAKE_SYSTEM_NAME=visionOS ...` with that
   package configures (`MKW_BUILD_PRODUCTS=OFF`, no translation at hand), and
   `aurora_core` (including `metal_interop.cpp`, `gpu.cpp`, `MetalBinding.mm`,
@@ -753,6 +763,15 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   and fragment positions physical ones. visionOS ran these races at 100 Hz, so their
   late frames (7 in 1000, nearly all under 1 ms past the deadline, the worst
   7.7 ms) do not compare with the 90 Hz uniform lap's (2 in 1000).
+- The foveated eyes, on the device (2026-11-29, Retro Rewind races): the eyes
+  drawn through the maps (a 4493x3604 logical screen in 1856x1792 of an
+  1888x1792 texture at the default quality), the picture whole, without
+  flicker or glitches at race start and end, and much sharper where the player
+  looks. The render scale moved the render quality live (0.25 gave 0.109 and
+  eyes of 1536x1440). Late frames, per 1000: 7.3 with the foveated layer and
+  uniform eyes at 75% (100 Hz), 17.2 with foveated eyes at the default quality
+  (100 Hz), and 31.7 at the lowest quality (a short lap, 100 Hz): the eye size
+  does not decide them ("Known gaps").
 
 Not done: comfort tuning of the projection quad depth, the gesture thresholds,
 `render_scale`. Things to expect to tune first on hardware: the constant depth the
@@ -768,18 +787,15 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   the flick speeds were set on a Quest 3; ARKit's skeleton may want different
   ones. Manual drift has no gesture. With the option off, racing needs a
   Bluetooth controller.
-- Foveated rendering stops at the composite. With `[vr] foveation` on, the
-  layer is foveated and the provider composites through its rate maps, but
-  Aurora still renders uniform eyes, so the setting changes nothing at
-  `render_scale` 1.0 or less and saves no GPU time (OPENXR.md, "Foveated
-  rendering"). The eyes need their own passes drawn through the map: Dawn's
-  Metal backend has no rate-map support, so it needs a patch like the Quest's
-  (`aurora-main/patches/dawn`), with the eye's logical size as Aurora's
-  viewport and scissor size, and the provider sampling the warped image through
-  `rasterization_rate_map_decoder`. Fragment positions are physical under a
-  map, so GX fog range adjustment, the one eye-pass shader feature that reads
-  the fragment's position (`aurora-main/lib/gx/shader.cpp`), needs the logical
-  position instead.
+- Foveated rendering is off by default (`[vr] foveation`). On, it covers the
+  immersive race's eyes only: in a foveated space the immersive window and the
+  virtual screen are drawn uniform at the drawables' full size, whatever
+  `render_scale`. The render quality has a floor somewhere between render
+  scale 0.25 and 1.0, not measured, and before visionOS 26 the scale does
+  nothing for foveated eyes. Without VR interpolation an eye is drawn through
+  the newest map at the time, a frame or two behind the gaze. GX fog range
+  adjustment reads the fragment's physical position under a map
+  (OPENXR.md, "Foveated rendering").
 - The provider composites projection layers as quads at a fixed depth, so the
   compositor's late reprojection is planar. Writing the game's real depth
   would need Aurora to export its depth buffers through the same IOSurface

@@ -24,6 +24,8 @@ final class GameLibrary: @unchecked Sendable {
     private typealias StringFunction = @convention(c) () -> UnsafePointer<CChar>?
     private typealias PointerFunction = @convention(c) () -> UnsafeMutableRawPointer?
     private typealias SetBool = @convention(c) (Bool) -> Void
+    private typealias FloatFunction = @convention(c) () -> Float
+    private typealias SetFloat = @convention(c) (Float) -> Void
     private typealias WindowPointer = @convention(c) (Int32, Float, Float) -> Void
     private typealias PresentationState = @convention(c) (UnsafeMutablePointer<UInt32>?) -> UInt32
 
@@ -39,6 +41,8 @@ final class GameLibrary: @unchecked Sendable {
     private let lastErrorFunction: StringFunction
     private let realArmsFunction: BoolFunction
     private let foveationFunction: BoolFunction
+    private let renderScaleFunction: FloatFunction
+    private let setDefaultRenderQualityFunction: SetFloat
     private let displayLayerFunction: PointerFunction
     private let setWindowVisibleFunction: SetBool
     private let sceneActiveFunction: VoidFunction
@@ -116,6 +120,8 @@ final class GameLibrary: @unchecked Sendable {
         lastErrorFunction = try symbol("mkw_visionos_last_error", as: StringFunction.self)
         realArmsFunction = try symbol("mkw_visionos_real_arms", as: BoolFunction.self)
         foveationFunction = try symbol("mkw_visionos_foveation", as: BoolFunction.self)
+        renderScaleFunction = try symbol("mkw_visionos_render_scale", as: FloatFunction.self)
+        setDefaultRenderQualityFunction = try symbol("mkw_visionos_set_default_render_quality", as: SetFloat.self)
         displayLayerFunction = try symbol("mkw_visionos_display_layer", as: PointerFunction.self)
         setWindowVisibleFunction = try symbol("mkw_visionos_set_window_visible", as: SetBool.self)
         sceneActiveFunction = try symbol("mkw_visionos_scene_active", as: VoidFunction.self)
@@ -149,6 +155,10 @@ final class GameLibrary: @unchecked Sendable {
     var realArms: Bool { realArmsFunction() }
     /// [vr] foveation, as off or on: whether the immersive space's layer is foveated.
     var foveation: Bool { foveationFunction() }
+    /// [vr] render_scale.
+    var renderScale: Float { renderScaleFunction() }
+    /// The system's default render quality, which the render scale multiplies on a foveated layer.
+    func setDefaultRenderQuality(_ quality: Float) { setDefaultRenderQualityFunction(quality) }
     /// The CAMetalLayer the game presents its flat image to (mkw_visionos_display_layer).
     var displayLayer: UnsafeMutableRawPointer? { displayLayerFunction() }
     func setWindowVisible(_ visible: Bool) { setWindowVisibleFunction(visible) }

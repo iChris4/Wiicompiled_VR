@@ -189,7 +189,9 @@ still protects pauses and window dragging without eager repeats during rendering
 runtime's maximum). It defaults to 1.0 on PC and the Quest 3, and to 0.8 on the Quest 1 and 2
 (0.8 on every Quest until 2026-10-22, when the Quest's defaults became its tester's settings). It is live: **F10 → VR → Render resolution** (also on the headset panel's VR tab) sets it
 in percent, applies it when the slider is let go, and saves it. Below the slider, *Each eye* gives
-the left eye's size now and, while they differ, the size the slider's value gives.
+the left eye's size now and, while they differ, the size the slider's value gives. On the Vision
+Pro with foveated rendering it sets visionOS's render quality instead of the eye size (see
+[Foveated rendering](#foveated-rendering)).
 
 A new scale never interrupts the picture. Each backend keeps two swapchain pairs, one on display and
 one Aurora writes next, and rebuilds only the second, at the start of the frame that writes it; the
@@ -1406,28 +1408,55 @@ the dynamic shadows' tint quad, binds two copies of the uniform it recorded with
 visionOS foveates by itself, with the wearer's gaze: with `foveation` on, the app asks
 CompositorServices for a foveated layer (`isFoveationEnabled` in
 `visionos/App/ImmersiveGameView.swift`, only where `supportsFoveation` says the device can). Each
-drawable then carries one rasterization rate map per view, a logical screen larger
-than the texture it is drawn into, at full density where the wearer looks and coarser towards the
-edges. Measured on the device (visionOS 27, 2026-11-29): a 4493x3604 logical screen in 1856x1792
-physical pixels of a 1888x1792 texture, in 32x32 tiles, the same through a whole run. An unfoveated
-layer gets a uniform 1888x1792 texture, so the gaze area holds about 2.4 times the pixels across
-and twice the pixels down.
+drawable then carries one rasterization rate map per view, a logical screen larger than the texture
+it is drawn into, at full density where the wearer looks and coarser towards the edges. Measured on
+the device (visionOS 27, 2026-11-29) at the default render quality: a 4493x3604 logical screen in
+1856x1792 physical pixels, in 32x32 tiles. An unfoveated layer gets a uniform 1888x1792 texture, so
+the gaze area holds about 2.4 times the pixels across and twice the pixels down.
 
-Only the provider's composite goes through the map so far (`DrawLayers` in
-`runtime/src/vr/visionos/xr_visionos_compositor.mm`). Aurora still renders each eye uniformly, at
-`render_scale` times 1888x1792: the provider keeps that size for a foveated layer, whose viewport
-is the logical screen. At `render_scale` 1.0 or less the picture is the same as on an unfoveated
-layer. Above it, the extra pixels reach the area the wearer looks at instead of being scaled
-down into the 1888x1792 drawable, at the full GPU cost of the larger eye. Rendering the eyes
-themselves through the map, which would give that sharpness for less than a uniform eye costs, is
-the next step (`docs/visionos-port.md`, "Known gaps").
+An immersive race's eyes are drawn through those maps. The Metal backend hands each eye's map to
+Aurora with the frame's targets (`AuroraMetalStereoTarget` in `aurora/metal_interop.h`). Aurora binds
+it to a second view of the eye texture and replays the eye in the map's logical screen, so every
+viewport and scissor of the replay is in its pixels (`attach_eye_rate_map` in
+`aurora-main/lib/aurora.cpp`, through `ReplayTarget::size`); a mapped eye's first render pass clears
+it, since the texture's previous image is laid out by another frame's map. Dawn has no rate maps of
+its own, so the Vision Pro links a Dawn built with Aurora's Metal patch
+(`aurora-main/patches/dawn/apply_metal.py`, `aurora_rrm.inc`, the C ABI in
+`include/aurora/dawn_rrm_abi.h`). The patch captures the binding when a render pass is begun (the
+map changes every frame, and Dawn records Metal commands only at submit), sets the map on the pass,
+starts the pass with the logical screen as viewport and scissor, and checks scissors against it. The
+release tells the backend which eyes were drawn through their map, and the provider reads each such
+image back through that map's decoder (`rasterization_rate_map_decoder` in
+`xr_visionos_compositor.mm`). The immersive window, the virtual screen and the settings panel stay
+uniform.
+
+On a foveated layer `render_scale` no longer sizes the eyes: they are as large as the drawables'
+textures, and each frame's map decides how much of that is drawn. On visionOS 26 and later the scale
+drives the layer's render quality instead, which sets the maps' physical size: the system's default
+quality (0.435 on the device) times the scale, which the system eases into, live from the slider. The
+layer is allocated for the default quality, or for the scaled one when the scale is above 1; that
+takes effect from the next race's space. The quality has a floor: at 0.25 (quality 0.109) each eye
+was 1536x1440, the size the lower settings share (where the floor starts between 0.25 and 1.0 is not
+measured). Before visionOS 26 the system's own quality applies. In a foveated space the immersive
+window and the virtual screen are drawn at the drawables' full size as well.
+
+At the default quality each eye draws 1856x1792 pixels, 1.75 times the 1416x1344 of `render_scale`
+0.75 on a uniform layer. The frames that missed visionOS's rendering deadline went up with it, but a
+lap at the lowest quality missed as many, so the eye size is not what decides them
+(`docs/visionos-port.md`, "Known gaps").
 
 Under a map Metal counts a pass's viewport and scissor rectangles in the logical screen's pixels,
 and gives a fragment its position (`[[position]]`) in physical pixels. A test pass on the device
 showed both: a scissor 928 pixels wide covered the 83 physical columns that the left 928 logical
-pixels map to, and each fragment read its physical position. The run log has one
-`[mkw-visionos] layer: foveation` line per immersive space (on or off, asked for, supported) and
-one `foveation, view N` line per view when its sizes are first seen and when they change.
+pixels map to, and each fragment read its physical position. GX fog range adjustment
+(`aurora-main/lib/gx/shader.cpp`), the one eye-pass shader feature that reads it, therefore bends
+with the map; it already compares eye pixels with the game's EFB width in every eye.
+
+The run log has, per immersive space, `[mkw-visionos] layer: foveation` (on or off, asked for,
+supported), `layer: default render quality` and `render quality` (asked of the layer), the backend's
+"the layer is foveated" line; and once a second at most while they change, one
+`foveation, view N` line per view (the drawable's sizes) and Aurora's "eye drawn through rate maps"
+(the logical and physical size each eye was drawn at).
 
 ## Voice chat in the headset
 

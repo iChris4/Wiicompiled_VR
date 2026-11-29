@@ -6,13 +6,14 @@
 # Mach-O for the iOS platform, which the visionOS linker refuses, so Dawn is
 # built from source here: the same revision as every other platform's package
 # (and android/Build-QuestDawn.ps1), Metal only, monolithic static library.
-# The Aurora Dawn patches are Vulkan-only and are not applied.
+# Aurora's Metal patch is applied (aurora-main/patches/dawn/apply_metal.py: the
+# rasterization rate maps of foveated eye passes); its Vulkan patches are not.
 #
 #   visionos/Build-VisionOSDawn.sh [--simulator] [--work DIR] [--jobs N] [--force]
 #
-# Prints the package path last. Cached: a package built from the same revision
-# and flags is reused. Needs Xcode with the visionOS SDK, CMake 3.28+, Ninja,
-# Python 3 and git (DAWN_FETCH_DEPENDENCIES clones Dawn's third_party).
+# Prints the package path last. Cached: a package built from the same revision,
+# flags and patch is reused. Needs Xcode with the visionOS SDK, CMake 3.28+,
+# Ninja, Python 3 and git (DAWN_FETCH_DEPENDENCIES clones Dawn's third_party).
 set -euo pipefail
 
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -90,7 +91,15 @@ mkdir -p "${work_dir}"
 package_dir="${work_dir}/package-${flavour}"
 package_path="${work_dir}/dawn-${flavour}.tar.gz"
 manifest="${package_dir}/aurora-dawn.json"
-cache_key="$(printf '%s|%s|%s\n' "${dawn_commit}" "${sdk_path##*/}" "${flags[*]}" | shasum -a 256 | awk '{print $1}')"
+# The patch's sources are part of the key: a changed patch rebuilds the package.
+patch_dir="${repo_root}/aurora-main/patches/dawn"
+rrm_abi_header="${repo_root}/aurora-main/include/aurora/dawn_rrm_abi.h"
+patch_sha256="$(cat "${patch_dir}/apply_metal.py" "${patch_dir}/aurora_rrm.h" "${patch_dir}/aurora_rrm_metal.h" \
+    "${patch_dir}/aurora_rrm.inc" "${rrm_abi_header}" | shasum -a 256 | awk '{print $1}')"
+rrm_abi="$(awk '$1 == "#define" && $2 == "AURORA_DAWN_RRM_ABI" {print $3}' "${rrm_abi_header}")"
+[[ -n "${rrm_abi}" ]] || { echo "ERROR: no AURORA_DAWN_RRM_ABI in ${rrm_abi_header}" >&2; exit 1; }
+cache_key="$(printf '%s|%s|%s|%s\n' "${dawn_commit}" "${sdk_path##*/}" "${flags[*]}" "${patch_sha256}" |
+    shasum -a 256 | awk '{print $1}')"
 
 if [[ ${force} -eq 0 && -f "${manifest}" && -f "${package_path}" ]] &&
    grep -q "\"CacheKey\": \"${cache_key}\"" "${manifest}"; then
@@ -116,6 +125,14 @@ if [[ ! -f "${source_dir}/CMakeLists.txt" ]]; then
     mkdir -p "${source_dir}"
     tar -xzf "${source_archive}" --strip-components=1 -C "${source_dir}"
 fi
+# The patch edits Dawn files in place; restoring them from the archive first keeps an older
+# version of it from staying underneath (the fetched third_party stays as it is).
+edited=()
+while IFS= read -r file; do
+    edited+=("dawn-${dawn_commit}/${file}")
+done < <(python3 "${patch_dir}/apply_metal.py" --files)
+tar -xzf "${source_archive}" --strip-components=1 -C "${source_dir}" "${edited[@]}"
+python3 "${patch_dir}/apply_metal.py" "${source_dir}"
 
 build_dir="${work_dir}/build-${flavour}"
 cmake -S "${source_dir}" -B "${build_dir}" -G Ninja "-DPython3_EXECUTABLE=$(command -v python3)" \
@@ -140,6 +157,8 @@ cat > "${manifest}" <<EOF
   "Sdk": "${sdk_path##*/}",
   "Flags": "${flags[*]}",
   "CacheKey": "${cache_key}",
+  "PatchSha256": "${patch_sha256}",
+  "AuroraRrmAbi": ${rrm_abi},
   "ArchiveSha256": "$(shasum -a 256 "${library}" | awk '{print $1}')"
 }
 EOF

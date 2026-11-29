@@ -312,6 +312,90 @@ XrResult xr_visionos_swapchain_image_set_release_fence(XrSwapchain swapchain, ui
     return XR_SUCCESS;
 }
 
+XrResult xr_visionos_view_rate_map(XrSession session, uint32_t view, void** map, uint32_t* logical_width,
+                                   uint32_t* logical_height, uint32_t* physical_width, uint32_t* physical_height) {
+    if (map == nullptr || logical_width == nullptr || logical_height == nullptr || physical_width == nullptr ||
+        physical_height == nullptr) {
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    *map = nullptr;
+    *logical_width = *logical_height = *physical_width = *physical_height = 0;
+    if (g_instance == nullptr) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    {
+        std::lock_guard lock(g_instance->mutex);
+        if (GetSession(session) == nullptr) {
+            return XR_ERROR_HANDLE_INVALID;
+        }
+    }
+    if (view >= kViewCount) {
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    id<MTLRasterizationRateMap> rateMap = Compositor::Get().NewestRateMap(view);
+    if (rateMap == nil) {
+        return XR_SUCCESS;
+    }
+    const MTLSize screen = rateMap.screenSize;
+    const MTLSize physical = [rateMap physicalSizeForLayer:0];
+    *logical_width = static_cast<uint32_t>(screen.width);
+    *logical_height = static_cast<uint32_t>(screen.height);
+    *physical_width = static_cast<uint32_t>(physical.width);
+    *physical_height = static_cast<uint32_t>(physical.height);
+    *map = (void*)CFBridgingRetain(rateMap);
+    return XR_SUCCESS;
+}
+
+XrResult xr_visionos_session_foveated(XrSession session, bool* foveated) {
+    if (foveated == nullptr) {
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    *foveated = false;
+    if (g_instance == nullptr) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    {
+        std::lock_guard lock(g_instance->mutex);
+        if (GetSession(session) == nullptr) {
+            return XR_ERROR_HANDLE_INVALID;
+        }
+    }
+    *foveated = Compositor::Get().Foveated();
+    return XR_SUCCESS;
+}
+
+void xr_visionos_set_default_render_quality(float quality) { Compositor::Get().SetDefaultRenderQuality(quality); }
+
+void xr_visionos_set_render_scale(float scale) { Compositor::Get().SetRenderScale(scale); }
+
+XrResult xr_visionos_swapchain_image_set_rate_map(XrSwapchain swapchain, uint32_t index, void* map) {
+    if (g_instance == nullptr) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    id<MTLRasterizationRateMap> rateMap = (__bridge id<MTLRasterizationRateMap>)map;
+    // The decoder in the composite reads the map's parameters from a buffer. A new one per image
+    // write: a frame still on the GPU keeps the buffer it was encoded with.
+    id<MTLBuffer> data = nil;
+    if (rateMap != nil) {
+        const MTLSizeAndAlign size = rateMap.parameterBufferSizeAndAlign;
+        data = [rateMap.device newBufferWithLength:std::max<NSUInteger>(size.size, 16)
+                                           options:MTLResourceStorageModeShared];
+        if (data == nil) {
+            return XR_ERROR_RUNTIME_FAILURE;
+        }
+        [rateMap copyParameterDataToBuffer:data offset:0];
+    }
+    std::lock_guard lock(g_instance->mutex);
+    Swapchain* chain = GetSwapchain(swapchain);
+    if (chain == nullptr || index >= kSwapchainImageCount) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    SwapchainImage& image = chain->images[index];
+    image.rateMap = rateMap;
+    image.rateMapData = data;
+    return XR_SUCCESS;
+}
+
 XrResult xr_visionos_set_frame_environment(XrSession session, bool alpha_blend) {
     if (g_instance == nullptr) {
         return XR_ERROR_HANDLE_INVALID;
@@ -1057,6 +1141,8 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInf
                 }
                 image.writeEvent = source.writeEvent;
                 image.writeValue = source.writeValue;
+                image.rateMap = source.rateMap;
+                image.rateMapData = source.rateMapData;
                 image.readEvent = chain->readEvent;
                 image.readValue = ++chain->readCounter;
                 source.readValue = image.readValue;

@@ -428,6 +428,14 @@ bool mkw_visionos_foveation(void) {
     return RuntimeConfigFile::VrFoveation() != "off";
 }
 
+float mkw_visionos_render_scale(void) {
+    return RuntimeConfigFile::VrRenderScale();
+}
+
+void mkw_visionos_set_default_render_quality(float quality) {
+    xr_visionos_set_default_render_quality(quality);
+}
+
 void mkw_visionos_request_quit(void) {
     if (!g_running.load(std::memory_order_acquire)) {
         return;
