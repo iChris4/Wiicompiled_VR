@@ -841,12 +841,19 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
   view lurches and head tracking does not. With the adaptive lead and the
   composite gate (see "GPU deadlines") 0.2 frames in 1000 were late in races
   (2026-11-29, "Validation status"); a stall of more than half a period, such
-  as a shader compile, still makes one. Why a headset image's eyes now and then
-  take 9 to 10 ms of GPU instead of 6 is not known: their passes run slower,
-  without gaps, which looks like the GPU being shared, perhaps with visionOS's
-  own work. Instruments' Metal System Trace, which would show that, did not
-  attach to the headset over the network ("waiting for device to boot"). The
-  lead costs up to a period more pose prediction. Before these changes,
+  as a shader compile, still makes one. The headset images that take 9 to 10 ms
+  of GPU instead of 5 run while the GPU is at its lowest performance state: in a
+  30 s Metal System Trace of a race (`xctrace record --template 'Metal System
+  Trace' --all-processes`, which reached the headset only through the Developer
+  Strap with Xcode running) the GPU spent 52% of the time at Minimum, 40% at
+  Medium and 7% at Maximum; the slowest 1% of images (10.45 ms on average) ran
+  96% of their time at Minimum, the fastest 20% (3.19 ms) never. Every pass
+  slowed alike (an eye's fragment work 2 to 4 ms, the copy into its surface 0.5
+  to 3.5 ms), while visionOS's own processes (`wakeboardd`, `arkitd`) used 1 to
+  2 ms of GPU inside those images, and the thermal state stayed nominal. visionOS
+  picks the state from the load, about half the GPU at the default quality, and
+  offers apps no control over it (its SDK has no Game Mode key either), so the
+  adaptive lead absorbs it. The lead costs up to a period more pose prediction. Before these changes,
   waiting until the optimal input time left no margin at all: at render scale
   99% and `resolution_multiplier` 2 (100 Hz) 1 to 4 frames a second were late,
   and only a lower resolution helped.
