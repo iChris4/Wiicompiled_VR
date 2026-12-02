@@ -105,14 +105,14 @@ drops the connection (the script retries).
 - The first time, visionOS refuses the app as coming from an untrusted
   developer: **Settings > General > VPN & Device Management**, tap your Apple
   ID and **Trust**. Then open **WiiCompiled Vision** from the Home View.
-- The launcher shows the disc as found. Press **Play**: the game opens in a
+- The launcher's **Home** shows **Play** once the disc is there. Press it: the game opens in a
   window of its own, beside your other apps; look at a button and pinch, move
   your hand to adjust the pointer while pinching, let go to press. **Settings**
   under the window shows the game's settings bar.
-- For **Retro Rewind**: pick it in the Play tab, press **Download Retro
+- For **Retro Rewind**: pick it with the switch on **Home**, press **Download Retro
   Rewind** (about 2 GB from Retro Rewind's server to the headset), then Play.
 - Online, other players see your Mii: its face and its name. Make yours in the
-  **Miis** tab before you press Play (**Download** there once to see the Miis'
+  launcher's **My Miis** before you press Play (**Download** there once to see the Miis'
   faces), then pick it in the game when you create your licence, or later in
   **License Settings > Change Mii**. Both games share these Miis.
 - Races start in first person, seated in the cockpit; the launcher's
@@ -138,12 +138,12 @@ drops the connection (the script retries).
 | Open the app after the 7-day expiry (free account) | `visionos/Make-VisionOS-App.command --reinstall` |
 | Update to a newer version of this project | `git pull`, then run the script again; it rebuilds what changed |
 | Add or remove Retro Rewind | Run the script with or without `--retro-rewind download` (the game is retranslated) |
-| Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. Run `--retro-rewind download --retranslate`, then press **Update to** *version* under the launcher's Retro Rewind pack, which downloads only what changed |
-| Change graphics or controls | The launcher's **Settings** tab, or `Config.toml` in the Files app (On My Apple Vision Pro > WiiCompiled Vision > WiiCompiled) |
+| Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. Run `--retro-rewind download --retranslate`, then press **Update to** *version* on the launcher's **Home**, which downloads only what changed |
+| Change graphics or controls | The launcher's **Settings**, or `Config.toml` in the Files app (On My Apple Vision Pro > WiiCompiled Vision > WiiCompiled) |
 | Sharper races | **Settings > Headset > Foveated rendering** (on unless you turned it off): the part of the race you look at is drawn in more detail. **Render resolution** then sets visionOS's render quality; lower it if races stutter |
-| Make, change or share a Mii | The launcher's **Miis** tab (it imports and exports `.mii` files); then in the game, **License Settings > Change Mii** |
-| See your friend code, VR and VR history | The launcher's **Profiles** tab, once you have played Retro Rewind |
-| Move your profile to or from another device | **Profiles > Export…** and **Import…**: one zip with the saves, the Miis and the console identity. Play online with it on one device at a time |
+| Make, change or share a Mii | The launcher's **My Miis** (it imports and exports `.mii` files); then in the game, **License Settings > Change Mii** |
+| See your friend code, VR and VR history | The launcher's **My profiles**, once you have played Retro Rewind |
+| Move your profile to or from another device | **My profiles > Export…** and **Import…**: one zip with the saves, the Miis and the console identity. Play online with it on one device at a time |
 | Use another headset or team | `--device UDID`, `--team TEAMID` (another team signs a separate app, with its own data) |
 
 ## When it stops
@@ -169,7 +169,7 @@ The script names what is wrong and what to do. The usual ones:
   with `--bundle-id` and one of your own, such as `com.yourname.wiicompiled`.
 - **"Failed to install the app on the device"**: unlock the headset and keep
   it awake; run again with `--reinstall`.
-- **The launcher says "No extracted disc yet"**: the disc copy did not
+- **Home says nothing from Mario Kart Wii is there yet, or that DATA is incomplete**: the disc copy did not
   finish. Run the script again; it checks the headset and copies again if
   needed. If the game itself stops, its transcript is in the Logs folder next
   to `Config.toml` in the Files app.

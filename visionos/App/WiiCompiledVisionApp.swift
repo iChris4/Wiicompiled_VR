@@ -3,7 +3,7 @@
 import CompositorServices
 import SwiftUI
 
-/// The app: a launcher window (Play and Settings), the game's window, where the menus
+/// The app: a launcher window (Home, My profiles, My Miis and Settings), the game's window, where the menus
 /// and Flat Screen races show beside the player's other apps, and the immersive space
 /// races shown immersively render into. The game runtime is a framework the app embeds
 /// and loads at Play (GameLibrary, runtime/cmake/PublicProducts.cmake), driven through
@@ -18,9 +18,13 @@ struct WiiCompiledVisionApp: App {
         WindowGroup(id: GameModel.launcherWindowID) {
             LauncherView()
                 .environmentObject(model)
+                // Room for the sidebar and Home's card; the game's window, which shows the
+                // launcher too when no game runs, keeps its own 16:9 sizing.
+                .frame(minWidth: 860, minHeight: 640)
         }
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 820, height: 760)
+        // The sidebar beside a page as wide as the Quest's panel gives it.
+        .defaultSize(width: 1000, height: 760)
         // The app back in front of the player (after the Digital Crown's Home View, say):
         // the game's frames resume even when SDL missed it (mkw_visionos_scene_active).
         .onChange(of: scenePhase) { _, phase in

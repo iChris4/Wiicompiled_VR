@@ -113,6 +113,14 @@ final class ProfileStore: ObservableObject {
         return licenses[slot]
     }
 
+    /// The licence the sidebar's card shows: the primary one, or the first there is, as the
+    /// Quest's sidebarLicense picks it. Nil while the save has none.
+    var sidebarLicense: RksysProfiles.License? {
+        guard let licenses = snapshot?.licenses else { return nil }
+        if licenses.indices.contains(primarySlot), let primary = licenses[primarySlot] { return primary }
+        return licenses.first { $0 != nil } ?? nil
+    }
+
     /// Reads the save again, which the game may have changed since, and fetches the badges once.
     func refresh() {
         partsInstalled = MiiRenderResource.installed

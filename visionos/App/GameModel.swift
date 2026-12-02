@@ -37,7 +37,9 @@ final class GameModel: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var discPresent = false
+    /// Whether DATA holds the extracted disc, half of it, or nothing (GameStorage.discStatus).
+    @Published private(set) var discStatus: GameStorage.DiscStatus = .missing
+    var discPresent: Bool { discStatus == .ready }
     /// Always mixed: [vr] passthrough decides whether the room shows (WiiCompiledVisionApp).
     @Published var immersionStyle: any ImmersionStyle = .mixed
     /// [vr] real_arms: the immersive space shows the wearer's own arms and hands
@@ -134,7 +136,7 @@ final class GameModel: ObservableObject {
     }
 
     func refreshDisc() {
-        discPresent = GameStorage.discStatus == .ready
+        discStatus = GameStorage.discStatus
     }
 
     /// Loads the game framework: its static initialisers read Config.toml now, with whatever
@@ -182,7 +184,7 @@ final class GameModel: ObservableObject {
         }
     }
 
-    /// Installs or updates the pack from Retro Rewind's server; the Play tab shows the progress.
+    /// Installs or updates the pack from Retro Rewind's server; Home shows the progress.
     func installPack() {
         guard packTask == nil else { return }
         packError = ""

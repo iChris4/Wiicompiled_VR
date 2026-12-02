@@ -2,128 +2,66 @@
 
 import SwiftUI
 
-/// The window the app opens with: a Play tab (where the game files go, whether they
-/// are there, and the button that opens the immersive space), a Profiles tab (Retro
-/// Rewind's licences as it plays them online), a Miis tab (the game's Mii database and
-/// its editor) and a Settings tab.
-struct LauncherView: View {
-    @EnvironmentObject private var model: GameModel
+/// The launcher's pages, as the Quest launcher's sidebar lists them under General.
+enum LauncherPage: String, CaseIterable, Identifiable {
+    case home, profiles, miis, settings
 
-    var body: some View {
-        TabView {
-            PlayView()
-                .tabItem { Label("Play", systemImage: "play.fill") }
-            // Profiles are Retro Rewind's save, which a build without the mod never has.
-            if model.offersRetroRewind {
-                NavigationStack {
-                    ProfilesView()
-                }
-                .tabItem { Label("Profiles", systemImage: "person.text.rectangle") }
-            }
-            NavigationStack {
-                MiisView()
-            }
-            .tabItem { Label("Miis", systemImage: "person.crop.square") }
-            NavigationStack {
-                SettingsView()
-                    .navigationTitle("Settings")
-            }
-            .tabItem { Label("Settings", systemImage: "gearshape") }
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return "Home"
+        case .profiles: return "My profiles"
+        case .miis: return "My Miis"
+        case .settings: return "Settings"
+        }
+    }
+
+    /// WheelWizard's icons for them: Home, UserCircle, Shirt and the Quest's sliders.
+    var systemImage: String {
+        switch self {
+        case .home: return "house"
+        case .profiles: return "person.crop.circle"
+        case .miis: return "tshirt"
+        case .settings: return "slider.horizontal.3"
         }
     }
 }
 
-private struct PlayView: View {
+/// The window the app opens with, laid out as the PC launcher (WheelWizard VR) and the Quest
+/// launcher (activity_launcher.xml) are: a sidebar of pages beside the open page, in Wheel
+/// Wizard's colours. Home sets up and starts the game, My profiles shows Retro Rewind's licences
+/// (when the app carries Retro Rewind), My Miis makes and edits the game's Miis, and Settings
+/// edits Config.toml. The Quest's Patches page and its Online pages (Rooms, Leaderboard, Friends)
+/// have no counterpart here yet.
+struct LauncherView: View {
     @EnvironmentObject private var model: GameModel
-    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+    /// Retro Rewind's licences, for the sidebar's card and My profiles.
+    @StateObject private var profiles = ProfileStore()
+    @State private var page: LauncherPage = .home
+    @State private var settingsTab: SettingsTab = .vr
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("\(model.gameTitle) for Apple Vision Pro")
-                .font(.largeTitle.bold())
-
-            if model.offersRetroRewind {
-                GroupBox("Game") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Picker("Game", selection: $model.selectedGame) {
-                            ForEach(GameChoice.allCases) { choice in
-                                Text(choice.pickerTitle).tag(choice)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .disabled(model.phase != .idle)
-                        Text("Retro Rewind is the community's expansion: the retro tracks, custom tracks and its own online play. It needs the extracted disc as well, plus its pack below.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+        HStack(spacing: 0) {
+            LauncherSidebar(page: $page) {
+                settingsTab = .about
+                page = .settings
             }
-
-            GroupBox("Game files") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(model.discPresent ? "Extracted disc found" : "No extracted disc yet",
-                          systemImage: model.discPresent ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(model.discPresent ? .green : .orange)
-                    Text("Copy the extracted Mario Kart Wii (PAL) disc, the folder holding sys/ and files/, into the DATA folder below with the Files app or through Finder file sharing. The Settings tab edits Config.toml next to it.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    PathRow(title: "Disc (DATA)", path: model.discDirectory)
-                    PathRow(title: "Config.toml", path: model.configPath)
-                    Button("Check again") { model.refreshDisc() }
-                        .buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if model.selectedGame == .retroRewind {
-                RetroRewindPackView()
-            }
-
-            GroupBox("How to play") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("In the menus, look at a button and pinch; move your hand to adjust the pointer while pinching, and let go to press. Race with a Bluetooth game controller or with your hands (Settings > Camera). Press the Digital Crown to end the game. Whether your room shows around the menus is in Settings > Virtual screen.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            statusView
-
-            HStack {
-                Button {
-                    Task { await start() }
-                } label: {
-                    Label("Play", systemImage: "play.fill")
-                        .frame(minWidth: 120)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canStart)
-
-                if model.phase == .running {
-                    // The game window, closed by the player: the game is still running.
-                    Button("Show game") {
-                        openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
-                    }
-                    .buttonStyle(.bordered)
-                    Button("Quit game", role: .destructive) {
-                        model.requestQuit()
-                        Task { await dismissImmersiveSpace() }
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
+            .frame(width: 236)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Palette.neutral950)
+                // The open page's panel, with its left corners rounded where it meets the sidebar.
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, style: .continuous))
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        .background(Palette.neutral900)
+        .tint(Palette.primary400)
+        .environment(\.colorScheme, .dark)
+        .environmentObject(profiles)
         .onAppear {
-            model.refreshDisc()
+            refreshProfiles()
             // The launcher with a game running: the app came back without its game window
             // (the Digital Crown closed an immersive race's space, where that window is
             // closed, and visionOS opened this one). The game is what the player wants.
@@ -133,150 +71,266 @@ private struct PlayView: View {
             // `simctl launch ... --autoplay` (or an Xcode scheme argument) presses Play for
             // an unattended run on the simulator, where nothing can pinch the button.
             if CommandLine.arguments.contains("--autoplay"), model.canStart {
-                Task { await start() }
+                model.play(openWindow: openWindow)
             }
+        }
+        // The game may have changed the save while it ran, and the player may have played a
+        // first race since: the sidebar's card reads it again, as the Quest's does on resume.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshProfiles() }
+        }
+        .onChange(of: model.phase) { _, _ in refreshProfiles() }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch page {
+        case .home:
+            HomeView()
+        case .profiles:
+            ProfilesView()
+        case .miis:
+            // The Mii editor opens in place of the list, as on the Quest.
+            NavigationStack {
+                MiisView()
+            }
+        case .settings:
+            SettingsView(tab: $settingsTab)
         }
     }
 
-    @ViewBuilder
-    private var statusView: some View {
-        switch model.phase {
-        case .idle:
-            if !model.lastError.isEmpty {
-                Label(model.lastError, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
-            }
-        case .running:
-            Label("The game is running in its window.", systemImage: "play.rectangle")
-        case .ended(let code):
-            Label(code == 0 ? "The game ended. Relaunch the app to play again."
-                            : "The game ended with code \(code); see the Logs folder. Relaunch the app to play again.",
-                  systemImage: "flag.checkered")
-        case .failed(let message):
-            Label(message.isEmpty ? "The game could not start." : message, systemImage: "xmark.octagon.fill")
-                .foregroundStyle(.red)
-        }
+    private func refreshProfiles() {
+        if model.offersRetroRewind { profiles.refresh() }
     }
+}
 
-    private func start() async {
-        // The game framework is loaded now, after the Settings tab had its say.
-        guard model.loadGame(), model.startGame() else { return }
-        // The game shows in a window of its own, beside the player's other apps; it opens
-        // an immersive space only for races shown immersively. The launcher steps aside once
-        // that window is there (GameWindowView); the game's audio is anchored to the
-        // listener, not to a window (GameModel).
+extension GameModel {
+    /// Play: loads the game framework (whose static initialisers read Config.toml now, after
+    /// Settings had its say), starts it and opens its window. The game shows in a window of its
+    /// own, beside the player's other apps; it opens an immersive space only for races shown
+    /// immersively. The launcher steps aside once that window is there (GameWindowView); the
+    /// game's audio is anchored to the listener, not to a window.
+    func play(openWindow: OpenWindowAction) {
+        guard loadGame(), startGame() else { return }
         openWindow(id: GameModel.gameWindowID, value: GameModel.gameWindowValue)
     }
 }
 
-/// Retro Rewind's pack: what is installed, what the server offers this build, and the
-/// download or update with its progress (GameModel, RetroRewindPack).
-private struct RetroRewindPackView: View {
+/// The Quest's sidebar: the app's name, the primary licence's card (opening My profiles), the
+/// pages under General, and WheelWizard's bottom bar with the info menu, Settings and the version.
+private struct LauncherSidebar: View {
+    @Binding var page: LauncherPage
+    let openAbout: () -> Void
     @EnvironmentObject private var model: GameModel
+    @EnvironmentObject private var profiles: ProfileStore
 
     var body: some View {
-        GroupBox("Retro Rewind pack") {
-            VStack(alignment: .leading, spacing: 8) {
-                statusLabel
-                Text(description)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                PathRow(title: "Pack", path: model.packDirectory)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                WheelShape().filled(Palette.neutral400)
+                    .frame(width: 28, height: 28)
+                Text("WiiCompiled VR")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Palette.neutral300)
+            }
+            .padding(.leading, 6)
+            .padding(.bottom, 22)
+            .accessibilityElement(children: .combine)
 
-                if let progress = model.packProgress {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(progress.title).font(.callout.bold())
-                            Spacer()
-                            Text(progress.detail).font(.callout).foregroundStyle(.secondary)
-                        }
-                        if let fraction = progress.fraction {
-                            ProgressView(value: fraction)
-                        } else {
-                            ProgressView()
-                        }
-                    }
-                    .padding(.top, 4)
-                }
+            if model.offersRetroRewind, let license = profiles.sidebarLicense {
+                SidebarProfileCard(license: license) { page = .profiles }
+                    .padding(.top, 8)
+                    .padding(.bottom, 20)
+            }
 
-                if !model.packError.isEmpty {
-                    Label(model.packError, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
-                }
-
-                HStack {
-                    if model.packBusy {
-                        Button("Cancel", role: .cancel) { model.cancelPackInstall() }
-                            .buttonStyle(.bordered)
-                    } else {
-                        if let action = actionTitle {
-                            Button(action) { model.installPack() }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(model.phase != .idle)
-                        }
-                        Button("Check again") { model.refreshPack() }
-                            .buttonStyle(.bordered)
-                    }
+            Text("General")
+                .sectionLabel()
+                .padding(.leading, 6)
+                .padding(.bottom, 6)
+            ForEach(LauncherPage.allCases) { target in
+                // Profiles are Retro Rewind's save, which a build without the mod never has.
+                if target != .profiles || model.offersRetroRewind {
+                    SidebarItem(page: target, selected: page == target) { page = target }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .onAppear { model.refreshPack() }
-    }
 
-    @ViewBuilder
-    private var statusLabel: some View {
-        switch model.packStatus {
-        case .notInstalled:
-            Label("No Retro Rewind pack yet", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-        case .ready(let version):
-            if let update = model.packUpdate {
-                Label("Retro Rewind \(version) installed; \(update) is available", systemImage: "arrow.down.circle.fill")
-                    .foregroundStyle(.blue)
-            } else {
-                Label("Retro Rewind \(version) installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            }
-        case .outdated(let version):
-            Label("Retro Rewind \(version) installed; this app needs \(RetroRewindBuild.packVersion)", systemImage: "arrow.down.circle.fill")
-                .foregroundStyle(.orange)
-        case .mismatch(let version):
-            Label("Retro Rewind \(version) does not match this app", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
-        }
-    }
+            Spacer(minLength: 12)
 
-    private var description: String {
-        let built = RetroRewindBuild.packVersion.isEmpty ? "" : " This app was built for Retro Rewind \(RetroRewindBuild.packVersion), so the pack stays at that version until the app is rebuilt."
-        switch model.packStatus {
-        case .notInstalled:
-            return "The pack (about 2 GB: tracks, characters, menus) is downloaded from Retro Rewind's own server into the folder below; it is not part of this app. Downloading takes a while and needs about 5 GB free." + built
-        case .ready:
-            return "The pack is what the modded game reads next to the extracted disc." + built
-        case .outdated:
-            return "This app was built for a newer Retro Rewind than the pack below, so the game cannot run on it until the pack is updated. The update downloads only what changed since the installed version."
-        case .mismatch:
-            return "The pack's Binaries/Code.pul is not the one this app's Retro Rewind was translated from, and the game cannot run on it. Rebuild the app from this pack (visionos/Build-VisionOS.sh with the RetroRewind6 folder), or remove the folder below with the Files app and download the pack again." + built
+            SidebarFooter(openSettings: { page = .settings }, openAbout: openAbout)
         }
-    }
-
-    private var actionTitle: String? {
-        switch model.packStatus {
-        case .notInstalled: return "Download Retro Rewind"
-        case .ready, .outdated: return model.packUpdate.map { "Update to \($0)" }
-        case .mismatch: return nil
-        }
+        // Clear of the window's rounded corners.
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .padding(.top, 30)
+        .padding(.bottom, 26)
     }
 }
 
-private struct PathRow: View {
-    let title: String
-    let path: String
+/// A page's entry: the open page takes the content's colour and the primary colour, as in
+/// WheelWizard's menu (bg_nav_item, nav_content).
+private struct SidebarItem: View {
+    let page: LauncherPage
+    let selected: Bool
+    let action: () -> Void
+
+    private let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.callout.bold()).frame(width: 110, alignment: .leading)
-            Text(path)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.head)
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: page.systemImage)
+                    .font(.system(size: 20))
+                    .frame(width: 26)
+                Text(page.title)
+                    .font(.system(size: 19))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected ? Palette.primary400 : Palette.neutral300)
+            .padding(.horizontal, 12)
+            .frame(height: 50)
+            .hoverFill(selected ? .clear : Palette.neutral800, in: shape)
+            .background(selected ? Palette.neutral950 : .clear, in: shape)
         }
+        .buttonStyle(LauncherPlainButtonStyle())
+        .padding(.bottom, 2)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// WheelWizard's sidebar profile block (CurrentUserProfile), as the Quest's SidebarProfileCard
+/// draws it: the primary licence's Mii standing on the block's bottom edge and rising out of it,
+/// its name and its friend code.
+private struct SidebarProfileCard: View {
+    let license: RksysProfiles.License
+    let open: () -> Void
+    @EnvironmentObject private var profiles: ProfileStore
+
+    private static let pictureSide: CGFloat = 84
+    private let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+    var body: some View {
+        Button(action: open) {
+            ZStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ProfileStore.displayName(license))
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Palette.neutral200)
+                    if !license.friendCode.isEmpty {
+                        Text(license.friendCode)
+                            .font(.system(size: 13).monospacedDigit())
+                            .foregroundStyle(Palette.neutral400)
+                    }
+                }
+                .lineLimit(1)
+                .padding(.leading, 78)
+                .padding(.trailing, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 64)
+            .hoverFill(Palette.neutral800, in: shape)
+            .overlay(shape.strokeBorder(Palette.neutral600, lineWidth: 1))
+            .overlay(alignment: .bottomLeading) {
+                picture
+                    .frame(width: Self.pictureSide, height: Self.pictureSide)
+                    .offset(x: -7, y: -1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .buttonStyle(LauncherPlainButtonStyle())
+        .accessibilityLabel("\(ProfileStore.displayName(license)), \(license.friendCode)")
+        .accessibilityHint("Opens My profiles")
+    }
+
+    /// FriendsSideProfile on the PC: the licence's Mii turned three-quarters, Retro WFC's picture
+    /// of it until the Mii parts are downloaded, or a placeholder.
+    @ViewBuilder private var picture: some View {
+        switch profiles.picture(for: license) {
+        case .mii(let mii, let fallback):
+            MiiPicture(mii: mii, side: Self.pictureSide, pose: .side, installed: true) {
+                if let fallback { remote(fallback) } else { placeholder }
+            }
+        case .image(let image):
+            remote(image)
+        case .none:
+            placeholder
+        }
+    }
+
+    private func remote(_ image: CGImage) -> some View {
+        Image(decorative: image, scale: 1)
+            .resizable()
+            .interpolation(.medium)
+            .scaledToFit()
+            .padding(.horizontal, 14)
+            .padding(.top, 22)
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "person.crop.circle")
+            .font(.system(size: 32))
+            .foregroundStyle(Palette.neutral600)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 16)
+    }
+}
+
+/// WheelWizard's sidebar bottom bar (SidebarBottomBar), as the Quest's SidebarFooter has it: the
+/// info menu (who made this, About, and the Discord, GitHub and support links), Settings, and the
+/// app's version.
+private struct SidebarFooter: View {
+    let openSettings: () -> Void
+    let openAbout: () -> Void
+
+    /// The links the Quest's menu opens: this project's repository, and Wheel Wizard's Discord
+    /// and Ko-fi as on the PC.
+    private static let githubURL = URL(string: "https://github.com/iChris4/Wiicompiled_VR")!
+    private static let discordURL = URL(string: "https://discord.gg/vZ7T2wJnsq")!
+    private static let supportURL = URL(string: "https://ko-fi.com/wheelwizard")!
+
+    private var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Menu {
+                // The PC's disabled "Made by" header.
+                Text("Vision Pro port by iChris4\nWheel Wizard by Patchzy and WantToBeeMe")
+                Divider()
+                Button(action: openAbout) { Label("About", systemImage: "info.circle") }
+                Link(destination: Self.discordURL) { Label("Talk to us!", systemImage: "bubble.left.and.bubble.right") }
+                Link(destination: Self.githubURL) { Label("Source code", systemImage: "chevron.left.forwardslash.chevron.right") }
+                Link(destination: Self.supportURL) { Label("Support us!", systemImage: "cup.and.saucer") }
+            } label: {
+                footerIcon("info.circle")
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(LauncherPlainButtonStyle())
+            .accessibilityLabel("Info")
+
+            Button(action: openSettings) {
+                footerIcon("gearshape")
+            }
+            .buttonStyle(LauncherPlainButtonStyle())
+            .accessibilityLabel("Settings")
+
+            Text(version.isEmpty ? "" : "v\(version)")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.neutral300)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .trailing)
+                .overlay(Capsule().strokeBorder(Palette.neutral600, lineWidth: 1))
+        }
+    }
+
+    /// The bottom bar's icons, lighter under the eyes as on the PC (sidebar_icon).
+    private func footerIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 21))
+            .foregroundStyle(Palette.neutral500)
+            .frame(width: 40, height: 40)
+            .hoverFill(Palette.neutral800, in: Circle())
     }
 }

@@ -374,41 +374,43 @@ struct MiisView: View {
 
     private static let miiType = UTType(filenameExtension: "mii", conformingTo: .data) ?? .data
     private static let tileSide: CGFloat = 104
+    private static let tileShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Your Mii is who other players see online: its face and its name. Make one here, then pick it in the game, when you create a licence or later in License Settings > Change Mii. Both games read these Miis.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            PageHeader(title: "My Miis", count: listed ? "\(store.miis.count)/\(MiiDatabase.slots)" : nil) {
+                if listed { actions }
+            }
+            .padding(.horizontal, 24)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Your Mii is who other players see online: its face and its name. Make one here, then pick it in the game, when you create a licence or later in License Settings > Change Mii. Both games read these Miis.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Palette.neutral400)
 
-                if !store.partsComplete {
-                    partsView
-                }
-
-                if let error = store.loadError {
-                    GroupBox("No Miis yet!") {
-                        Label("The Mii database in the game's NAND cannot be opened: \(error)", systemImage: "xmark.octagon.fill")
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    if !store.notice.isEmpty {
+                        Banner(text: store.notice, kind: .success)
                     }
-                } else if store.loaded {
-                    actions
-                    grid
+
+                    if !store.partsComplete {
+                        partsView
+                    }
+
+                    if let error = store.loadError {
+                        Banner(text: "No Miis yet! The Mii database in the game's NAND cannot be opened: \(error)", kind: .danger)
+                    } else if store.loaded {
+                        grid
+                    }
                 }
-            }
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .navigationTitle(store.loaded && store.loadError == nil ? "My Miis (\(store.miis.count) of \(MiiDatabase.slots))" : "My Miis")
-        .toolbar {
-            // Photos' Select: taps then add Miis to the selection or take them out.
-            ToolbarItem(placement: .topBarTrailing) {
-                if store.loaded && store.loadError == nil && !store.miis.isEmpty {
-                    Button(store.selecting ? "Done" : "Select") { store.selecting.toggle() }
-                }
+                .padding(.horizontal, 24)
+                .padding(.top, 18)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        // The page draws its own title; the editor, pushed over it, has the bar with Cancel and Save.
+        .navigationTitle("My Miis")
+        .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $store.editor) { session in
             MiiEditorView(session: session, installed: store.partsInstalled)
         }
@@ -444,6 +446,9 @@ struct MiisView: View {
 
     private var gameBusy: Bool { model.phase == .running }
 
+    /// The database is open: its Miis, their count and what can be done with them show.
+    private var listed: Bool { store.loaded && store.loadError == nil }
+
     /// Changes are refused while the game runs: it reads the Mii database.
     private func whenGameClosed(_ action: () -> Void) {
         if gameBusy {
@@ -455,72 +460,55 @@ struct MiisView: View {
 
     // MARK: Sections
 
-    /// MiiListPage.ChangeTopButtons: what can be done with the selection, or without one.
+    /// MiiListPage.ChangeTopButtons, beside the page's title as on the Quest: what can be done with
+    /// the selection, as icon buttons, or without one; and Photos' Select, after which taps add Miis
+    /// to the selection or take them out.
     private var actions: some View {
         let chosen = store.selectedMiis
         let unfavorite = !chosen.isEmpty && chosen.allSatisfy(\.favorite)
-        return VStack(alignment: .leading, spacing: 10) {
-            // One line of buttons, which scrolls sideways in a window made narrow.
-            ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                if chosen.isEmpty {
-                    Button {
-                        whenGameClosed { choosingNew = true }
-                    } label: {
-                        Label("New Mii", systemImage: "plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.miis.count >= MiiDatabase.slots)
-                    Button {
-                        whenGameClosed { importing = true }
-                    } label: {
-                        Label("Import", systemImage: "square.and.arrow.down")
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    if chosen.count == 1 {
-                        Button {
-                            whenGameClosed { store.edit(chosen[0]) }
-                        } label: {
-                            Label("Edit", systemImage: "pencil")
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    Button {
-                        whenGameClosed { store.toggleFavorite(chosen) }
-                    } label: {
-                        Label(unfavorite ? "Unfavorite" : "Favorite", systemImage: unfavorite ? "star.slash" : "star")
-                    }
-                    .buttonStyle(.bordered)
-                    Button {
-                        whenGameClosed { store.duplicate(chosen) }
-                    } label: {
-                        Label("Duplicate", systemImage: "plus.square.on.square")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(store.miis.count + chosen.count > MiiDatabase.slots)
-                    Button {
-                        store.export(chosen)
-                    } label: {
-                        Label("Export", systemImage: "square.and.arrow.up")
-                    }
-                    .buttonStyle(.bordered)
-                    Button(role: .destructive) {
-                        whenGameClosed { askDelete(chosen) }
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                    .buttonStyle(.bordered)
+        return HStack(spacing: 8) {
+            if chosen.isEmpty {
+                Button {
+                    whenGameClosed { importing = true }
+                } label: {
+                    Label("Import", systemImage: "square.and.arrow.down")
                 }
+                .buttonStyle(.launcherSecondary)
+                Button {
+                    whenGameClosed { choosingNew = true }
+                } label: {
+                    Label("New Mii", systemImage: "plus")
+                }
+                .buttonStyle(.launcherPrimary)
+                .disabled(store.miis.count >= MiiDatabase.slots)
+            } else {
+                if chosen.count == 1 {
+                    iconButton("Edit", "pencil") { whenGameClosed { store.edit(chosen[0]) } }
+                }
+                iconButton(unfavorite ? "Unfavorite" : "Favorite", unfavorite ? "star.slash" : "star") {
+                    whenGameClosed { store.toggleFavorite(chosen) }
+                }
+                iconButton("Duplicate", "plus.square.on.square") { whenGameClosed { store.duplicate(chosen) } }
+                    .disabled(store.miis.count + chosen.count > MiiDatabase.slots)
+                iconButton("Export", "square.and.arrow.up") { store.export(chosen) }
+                iconButton("Delete", "trash", kind: .danger) { whenGameClosed { askDelete(chosen) } }
             }
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.vertical, 4)
-            }
-            if !store.notice.isEmpty {
-                Label(store.notice, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            if !store.miis.isEmpty {
+                Button(store.selecting ? "Done" : "Select") { store.selecting.toggle() }
+                    .buttonStyle(.launcherSecondary)
             }
         }
+    }
+
+    /// WheelWizard's icon-only Default and Danger buttons; the name shows when the eyes rest on it.
+    private func iconButton(_ title: String, _ systemImage: String, kind: LauncherButtonStyle.Kind = .secondary,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+        }
+        .buttonStyle(.launcherIcon(kind))
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     private var grid: some View {
@@ -539,15 +527,14 @@ struct MiisView: View {
                         Image(systemName: "plus")
                             .font(.system(size: 36, weight: .medium))
                             .frame(width: Self.tileSide, height: Self.tileSide)
-                        Text("New Mii").lineLimit(1)
+                        Text("New Mii").font(.system(size: 16)).lineLimit(1)
                     }
                     .padding(10)
-                    .foregroundStyle(.secondary)
-                    .background(RoundedRectangle(cornerRadius: 18).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 2, dash: [6, 5])))
-                    .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 18))
+                    .foregroundStyle(Palette.neutral400)
+                    .hoverFill(Palette.neutral900, in: Self.tileShape)
+                    .overlay(Self.tileShape.strokeBorder(Palette.neutral600, style: StrokeStyle(lineWidth: 2, dash: [6, 5])))
                 }
-                .buttonStyle(.plain)
-                .hoverEffect()
+                .buttonStyle(LauncherPlainButtonStyle())
             }
         }
     }
@@ -561,27 +548,33 @@ struct MiisView: View {
                 MiiPicture(mii: mii, side: Self.tileSide, installed: store.partsInstalled) {
                     Image(systemName: "person.fill")
                         .font(.system(size: 48))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.neutral600)
                 }
-                Text(mii.name).lineLimit(1)
+                Text(mii.name)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Palette.neutral100)
+                    .lineLimit(1)
             }
             .padding(10)
             .overlay(alignment: .topTrailing) {
                 if mii.favorite {
-                    Image(systemName: "star.fill").foregroundStyle(.yellow).padding(10)
+                    Image(systemName: "star.fill").foregroundStyle(Palette.warning500).padding(10)
                 }
             }
             .overlay(alignment: .topLeading) {
+                // WheelWizard marks Miis made on another console with a DeepSkyBlue globe.
                 if store.isForeign(mii) {
-                    Image(systemName: "globe").foregroundStyle(.secondary).padding(10)
+                    Image(systemName: "globe").foregroundStyle(Color(hex: 0x00BFFF)).padding(10)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 18).fill(selected ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.06)))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
-            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 18))
+            // WheelWizard's MiiBlock (bg_mii_tile, fg_mii_tile): selected in the primary
+            // colour, a favourite framed in gold.
+            .hoverFill(selected ? .clear : Palette.neutral700, in: Self.tileShape)
+            .background(selected ? Palette.neutral800 : Palette.neutral900, in: Self.tileShape)
+            .overlay(Self.tileShape.strokeBorder(selected ? Palette.primary400 : (mii.favorite ? Palette.warning500 : Palette.neutral600),
+                                                 lineWidth: selected || mii.favorite ? 2 : 1))
         }
-        .buttonStyle(.plain)
-        .hoverEffect()
+        .buttonStyle(LauncherPlainButtonStyle())
         .accessibilityLabel(mii.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
@@ -597,34 +590,40 @@ struct MiisView: View {
 
     /// The download offer: the parts and bodies, or only the bodies once the parts are here.
     private var partsView: some View {
-        GroupBox("Mii pictures") {
-            VStack(alignment: .leading, spacing: 8) {
+        Panel(title: "Mii pictures") {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(store.partsInstalled
                      ? "Wheel Wizard draws each Mii with its upper body, from the 3DS Mii bodies in its own repository (\(Self.bytes(store.partsDownloadBytes))). Download them once to see Miis the same way here."
                      : "Mii pictures are drawn from FFL's Mii parts and the 3DS Mii bodies (\(Self.bytes(store.partsDownloadBytes))), the files Wheel Wizard uses for the same reason: the parts from a copy of Miitomo's kept by the Internet Archive, the bodies from Wheel Wizard's own repository. They are downloaded once and stay on this headset. Until then, Miis show as silhouettes and the editor's choices as numbers.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Palette.neutral400)
                 if let bytes = store.partsProgress {
                     let total = store.partsTotal
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(store.partsInstalled ? "Downloading the Mii bodies" : "Downloading the Mii parts").font(.callout.bold())
+                            Text(store.partsInstalled ? "Downloading the Mii bodies" : "Downloading the Mii parts")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Palette.neutral200)
                             Spacer()
-                            Text("\(Self.bytes(bytes)) of \(Self.bytes(total))").font(.callout).foregroundStyle(.secondary)
+                            Text("\(Self.bytes(bytes)) of \(Self.bytes(total))")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Palette.neutral400)
                         }
-                        ProgressView(value: min(Double(bytes) / Double(total), 1))
+                        LauncherProgress(fraction: total > 0 ? Double(bytes) / Double(total) : nil)
                     }
                     .padding(.top, 4)
                 }
                 if !store.partsError.isEmpty {
-                    Label("The Mii parts could not be downloaded: \(store.partsError)", systemImage: "xmark.octagon.fill")
-                        .foregroundStyle(.red)
+                    Banner(text: "The Mii parts could not be downloaded: \(store.partsError)", kind: .danger)
                 }
-                Button("Download") { store.downloadParts() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.downloadingParts)
+                Button {
+                    store.downloadParts()
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.launcherPrimary)
+                .disabled(store.downloadingParts)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

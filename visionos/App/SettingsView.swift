@@ -34,10 +34,32 @@ final class ConfigStore: ObservableObject {
     }
 }
 
+/// The Settings page's tabs, the Quest launcher's (SettingsPage.Tab) less its Voice tab.
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case vr, camera, graphics, controls, audio, other, about
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .vr: return "VR"
+        case .camera: return "Camera"
+        case .graphics: return "Graphics"
+        case .controls: return "Controls"
+        case .audio: return "Audio"
+        case .other: return "Other"
+        case .about: return "About"
+        }
+    }
+}
+
 /// Settings for the things the Vision Pro build supports, laid out as the Quest launcher's
-/// Settings page (android/.../launcher/SettingsPage.kt). Quest-only options (the foveation
-/// levels, the runtime performance level, Touch-controller hand tracking) are left out.
+/// Settings page (android/.../launcher/SettingsPage.kt): a tab per subject, each a few groups of
+/// rows. Quest-only options (the foveation levels, the runtime performance level, Touch-controller
+/// hand tracking, voice chat) are left out.
 struct SettingsView: View {
+    @EnvironmentObject private var model: GameModel
+    @Binding var tab: SettingsTab
     @StateObject private var store = ConfigStore()
 
     private static let rotations = ["yaw", "yaw_pitch", "full"]
@@ -53,25 +75,62 @@ struct SettingsView: View {
     ]
 
     var body: some View {
-        Form {
-            Section {
-                Text("Changes are saved to Config.toml at once and apply when you press Play. Most of them can also be changed during the game in the settings panel.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                if !store.error.isEmpty {
-                    Label(store.error, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Settings")
+                .pageTitle()
+                .padding(.top, 24)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(SettingsTab.allCases) { entry in
+                        LauncherTab(title: entry.title, selected: entry == tab) { tab = entry }
+                    }
                 }
             }
-            camera
-            headset
-            screen
-            rendering
-            controls
-            volume
-            files
-            diagnostics
+            .padding(.leading, -14)
+            .padding(.top, 4)
+            Rectangle().fill(Palette.neutral700).frame(height: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    // About changes nothing, so when changes take effect has no place there.
+                    if tab != .about {
+                        if model.phase == .running {
+                            Banner(text: "The game is running, so these changes wait until the game starts again, after the app is relaunched. Most of them can be changed now in the game's own settings panel.", kind: .warning)
+                        } else {
+                            Banner(text: "Changes are saved to Config.toml at once and apply when you press Play. Most of them can also be changed during the game in the settings panel.")
+                        }
+                    }
+                    if !store.error.isEmpty {
+                        Banner(text: store.error, kind: .danger)
+                    }
+                    switch tab {
+                    case .vr:
+                        races
+                        headset
+                        screen
+                    case .camera:
+                        camera
+                    case .graphics:
+                        rendering
+                    case .controls:
+                        controls
+                        gestures
+                    case .audio:
+                        volume
+                    case .other:
+                        files
+                        diagnostics
+                    case .about:
+                        AboutSettings()
+                    }
+                }
+                .padding(.top, 16)
+                .padding(.bottom, 32)
+            }
+            .scrollIndicators(.visible)
         }
+        .padding(.horizontal, 24)
         .onAppear { store.reload() }
+        .onChange(of: tab) { _, _ in store.reload() }
     }
 
     // MARK: Sections
@@ -82,17 +141,22 @@ struct SettingsView: View {
     private var cockpit: Bool { firstPerson && store.index("vr", "first_person_seat", of: Self.seats) == 0 }
     private var handSteering: Bool { cockpit && store.bool("vr", "hand_steering", default: true) }
 
-    private var camera: some View {
-        Section("Camera") {
+    private var races: some View {
+        SettingsSection(title: "Races") {
             // One setting in two keys, read as runtime_config.h's VrRaceView reads them.
             ChoiceRow(title: "Race view",
-                      help: "Immersive plays races all around you in stereo. Immersive window keeps that stereo view but shows it only through a window where the menu screen sits, with your room around it. Flat screen plays races on the menu screen; the camera settings below do not apply to it.",
+                      help: "Immersive plays races all around you in stereo. Immersive window keeps that stereo view but shows it only through a window where the menu screen sits, with your room around it. Flat screen plays races on the menu screen; the Camera tab does not apply to it.",
                       options: ["Immersive", "Immersive window", "Flat screen"],
                       selection: binding(get: { !immersive ? 2 : (window ? 1 : 0) },
                                          set: { index in store.edit {
                                              $0.setBool("vr", "flat_screen", index == 2)
                                              $0.setBool("vr", "immersive_window", index == 1)
                                          } }))
+        }
+    }
+
+    private var camera: some View {
+        SettingsSection(title: "Camera") {
             ChoiceRow(title: "Camera", help: "Ride behind the kart like the game, or sit in the driver's seat.",
                       options: ["Chase camera", "First person"],
                       selection: binding(get: { store.bool("vr", "first_person", default: false) ? 1 : 0 },
@@ -139,7 +203,7 @@ struct SettingsView: View {
     }
 
     private var headset: some View {
-        Section("Headset") {
+        SettingsSection(title: "Headset") {
             SliderRow(title: "Headset render scale",
                       help: "Scales the eye resolution the Vision Pro recommends. Higher is sharper and costs GPU time; lower it if races stutter. With foveated rendering it sets the Vision Pro's render quality instead, which has a floor: the lowest values all look alike.",
                       range: 0.25...2.0, step: 0.05, format: { String(format: "%.2fx", $0) },
@@ -159,7 +223,7 @@ struct SettingsView: View {
     }
 
     private var screen: some View {
-        Section("Virtual screen") {
+        SettingsSection(title: "Virtual screen") {
             // The immersive window is that screen and always carries the HUD.
             ToggleRow(title: "Race HUD on the virtual screen",
                       help: "Puts the minimap, position and item roulette on a screen in front of you instead of stretching them across the view.",
@@ -179,7 +243,7 @@ struct SettingsView: View {
     }
 
     private var rendering: some View {
-        Section("Rendering") {
+        SettingsSection(title: "Rendering") {
             ChoiceRow(title: "Internal resolution",
                       help: "The game's own render size. Native keeps the headset at its best frame rate.",
                       options: Self.resolutions.map { $0 == 1.0 ? "Native" : Self.multiplier($0) },
@@ -202,13 +266,19 @@ struct SettingsView: View {
     }
 
     private var controls: some View {
-        Section("Controls") {
+        SettingsSection(title: "Controllers") {
             ChoiceRow(title: "Hands as controllers",
                       help: "What your hands are to the game. None leaves the game to a Bluetooth game controller, the way to race; look at a menu button, pinch, adjust by moving your hand, and let go to press it either way.",
                       options: ["Wii Remote + Nunchuk", "Gamepad", "None"],
                       selection: stringChoice("vr", "controller_mode", Self.controllerModes))
             ToggleRow(title: "Vibration", help: "The game's rumble vibrates a connected game controller.",
                       isOn: boolBinding("controller", "rumble", default: true))
+        }
+    }
+
+    /// What each hand gesture is to the game, like the Quest's list of the Touch controllers' buttons.
+    private var gestures: some View {
+        SettingsSection(title: "Hand gestures") {
             InfoRow(title: "Pointer", value: "Look and pinch, adjust by hand, release to press")
             InfoRow(title: "A (right) / X (left)", value: "Middle-finger pinch")
             InfoRow(title: "B (right) / Y (left)", value: "Ring-finger pinch")
@@ -218,7 +288,7 @@ struct SettingsView: View {
     }
 
     private var volume: some View {
-        Section("Volume") {
+        SettingsSection(title: "Volume") {
             ForEach(Self.volumes, id: \.1) { label, key in
                 SliderRow(title: label, help: nil, range: 0...100, step: 1, format: { String(format: "%.0f%%", $0) },
                           value: binding(get: { store.number("audio", key, in: 0...1, default: 1) * 100 },
@@ -230,7 +300,7 @@ struct SettingsView: View {
     }
 
     private var files: some View {
-        Section("Files") {
+        SettingsSection(title: "Files") {
             let status: String = switch GameStorage.discStatus {
             case .ready: "Extracted disc found"
             case .incomplete: "Incomplete: DATA needs both sys/ and files/"
@@ -238,16 +308,30 @@ struct SettingsView: View {
             }
             InfoRow(title: "Game data", value: status)
             InfoRow(title: "Disc (DATA)", value: GameStorage.discDirectory.path, monospaced: true)
+            if model.offersRetroRewind {
+                InfoRow(title: "Retro Rewind pack", value: packStatus)
+                InfoRow(title: "Pack folder", value: model.packDirectory, monospaced: true)
+            }
             InfoRow(title: "Config.toml", value: GameStorage.configFile.path, monospaced: true)
             InfoRow(title: "Logs", value: GameStorage.logsDirectory.path, monospaced: true)
         }
     }
 
     private var diagnostics: some View {
-        Section("Diagnostics") {
+        SettingsSection(title: "Diagnostics") {
             ToggleRow(title: "OpenXR diagnostic logging",
                       help: "Writes VR frame timing to the run log once per second: late, skipped and black frames, tracking loss. Turn it on to report stutter, and off again afterwards.",
                       isOn: boolBinding("diagnostics", "openxr_logging", default: false))
+        }
+    }
+
+    /// The pack as Home sees it (GameModel.packStatus); Home downloads and updates it.
+    private var packStatus: String {
+        switch model.packStatus {
+        case .notInstalled: return "Not installed"
+        case .ready(let version): return model.packUpdate.map { "Version \(version) (\($0) available)" } ?? "Version \(version)"
+        case .outdated(let version): return "Version \(version); this app needs \(RetroRewindBuild.packVersion)"
+        case .mismatch(let version): return "Version \(version), not the one this app was built from"
         }
     }
 
@@ -297,18 +381,72 @@ struct SettingsView: View {
 
 // MARK: Rows
 
-private struct HelpText: View {
-    let text: String?
+/// A group of rows under its heading, as the Quest lays out a settings section: each row on a
+/// neutral_900 tile, the group's ends rounded, a sliver of the page between rows.
+private struct SettingsSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
     var body: some View {
-        if let text {
-            Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).sectionLabel()
+            VStack(spacing: 2) {
+                Group(subviews: content) { rows in
+                    let last = rows.count - 1
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        row
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Palette.neutral900, in: UnevenRoundedRectangle(
+                                topLeadingRadius: index == 0 ? 8 : 0, bottomLeadingRadius: index == last ? 8 : 0,
+                                bottomTrailingRadius: index == last ? 8 : 0, topTrailingRadius: index == 0 ? 8 : 0,
+                                style: .continuous))
+                    }
+                }
+            }
         }
     }
 }
 
+private struct HelpText: View {
+    let text: String?
+    var body: some View {
+        if let text {
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(Palette.neutral400)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// A row's title in the launcher's text colour, the whole row dimmed while it does not apply (the
+/// Quest's dependent rows).
+private struct RowTitle: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 17))
+            .foregroundStyle(Palette.neutral100)
+    }
+}
+
+private struct DimmedWhenDisabled: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View {
+        content.opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
 /// Title and description on the left, the control alone on the right. visionOS draws controls
-/// a little in front of the window's glass, so seen at an angle they drift over whatever lies
-/// next to them; keeping the text out of the control's column is what keeps it readable.
+/// a little in front of the window, so seen at an angle they drift over whatever lies next to
+/// them; keeping the text out of the control's column is what keeps it readable.
 private struct ControlRow<Control: View>: View {
     let title: String
     let help: String?
@@ -316,14 +454,14 @@ private struct ControlRow<Control: View>: View {
     var body: some View {
         HStack(alignment: .center, spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
+                RowTitle(text: title)
                 HelpText(text: help)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             control()
                 .fixedSize()
         }
-        .padding(.vertical, 4)
+        .modifier(DimmedWhenDisabled())
     }
 }
 
@@ -372,9 +510,11 @@ private struct SliderRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(title)
+                RowTitle(text: title)
                 Spacer()
-                Text(format(dragging ?? value)).monospacedDigit().foregroundStyle(.secondary)
+                Text(format(dragging ?? value))
+                    .font(.system(size: 17).monospacedDigit())
+                    .foregroundStyle(Palette.neutral300)
             }
             HelpText(text: help)
             Slider(value: Binding(get: { dragging ?? min(max(value, range.lowerBound), range.upperBound) },
@@ -387,7 +527,7 @@ private struct SliderRow: View {
             }
             .padding(.top, 4)
         }
-        .padding(.vertical, 4)
+        .modifier(DimmedWhenDisabled())
     }
 }
 
@@ -397,15 +537,87 @@ private struct InfoRow: View {
     var monospaced = false
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title)
+            RowTitle(text: title)
             Spacer(minLength: 16)
             Text(value)
-                .font(monospaced ? .caption.monospaced() : .body)
-                .foregroundStyle(.secondary)
+                .font(monospaced ? .system(size: 13).monospaced() : .system(size: 16))
+                .foregroundStyle(Palette.neutral400)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
                 .lineLimit(3)
                 .truncationMode(.head)
+        }
+    }
+}
+
+/// A title over a paragraph: the Quest's stacked info rows on its About tab.
+private struct InfoBlock: View {
+    let title: String
+    let text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            RowTitle(text: title)
+            Text(text)
+                .font(.system(size: 15))
+                .foregroundStyle(Palette.neutral400)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: About
+
+/// The About tab, the Quest's: what this app is, how to play it, who made what it is built on,
+/// and its licence.
+private struct AboutSettings: View {
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        let marketing = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String
+        return build.map { "\(marketing) (\($0))" } ?? marketing
+    }
+
+    private static let credits: [(String, String)] = [
+        ("Apple Vision Pro and VR", "The Vision Pro port, its OpenXR provider and the OpenXR VR renderer by iChris4."),
+        ("Cockpit, character body and camera modes", "The cockpit's turning steering wheel and hand steering by heurazy, from mario-kart-wii-VR-port (GPL v3), and the cockpit's character body and the camera modes, from heurazy's Wiicompiled VR PLUS (GPL v3)."),
+        ("WiiCompiled", "WiiCompiled, the static recompilation this is built on, by patchzyy and the static recompilation community."),
+        ("Retro Rewind", "Retro Rewind by ZPL and team, the mod distribution this app can download and play."),
+        ("Wheel Wizard", "Wheel Wizard by Patchzy and WantToBeeMe, the PC launcher this window is modelled on."),
+        ("Graphics", "aurora by encounter (MIT) with Google's Dawn: the graphics layer every frame goes through."),
+        ("Headset and controllers", "visionOS's CompositorServices and ARKit, under the app's own OpenXR provider, and SDL 3 for windowing, audio and controllers."),
+        ("My profiles", "My profiles reads your licences from Retro Rewind's save, and shows each one's Mii picture, VR history and online status from Retro WFC (rwfc.net), as Wheel Wizard does. Badges come from Wheel Wizard's data."),
+        ("My Miis", "My Miis edits the game's Mii database, and its Mii editor works as Wheel Wizard's. Miis are drawn by a port of Wheel Wizard's Mii renderer (GPL v3), from FFL's Mii parts, which My Miis downloads from the Internet Archive's copy of Miitomo's files, and the 3DS Mii bodies, which it downloads from Wheel Wizard's repository."),
+        ("Dolphin", "The Dolphin emulator, the reference for how the Wii behaves."),
+        ("Logo", "The WiiCompiled logo by inkwreck."),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            SettingsSection(title: "This app") {
+                InfoBlock(title: "WiiCompiled OpenXR VR",
+                          text: "Mario Kart Wii recompiled to native code, with an OpenXR renderer, running on this headset. No game code and no game data come with it: the app is built on a Mac from the disc you own.")
+                InfoRow(title: "Version", value: version)
+                if RetroRewindBuild.available && !RetroRewindBuild.packVersion.isEmpty {
+                    InfoRow(title: "Retro Rewind", value: "Built for pack \(RetroRewindBuild.packVersion)")
+                }
+            }
+            SettingsSection(title: "How to play") {
+                InfoBlock(title: "Menus",
+                          text: "Look at a button and pinch; move your hand to adjust the pointer while pinching, and let go to press.")
+                InfoBlock(title: "Races",
+                          text: "Race with a Bluetooth game controller, or with your hands in the cockpit (the Camera tab). The VR tab chooses whether races play around you or on the screen, and whether your room shows around the menus.")
+                InfoBlock(title: "The game window",
+                          text: "The bar under the game's window opens the game's settings panel and quits the game. The Digital Crown leaves the game running.")
+            }
+            SettingsSection(title: "Credits") {
+                ForEach(Self.credits, id: \.0) { title, text in
+                    InfoBlock(title: title, text: text)
+                }
+            }
+            SettingsSection(title: "Licence") {
+                InfoBlock(title: "GPL v3",
+                          text: "GNU General Public License v3. Not affiliated with, endorsed by, or associated with Nintendo. Mario Kart Wii is a trademark of Nintendo.")
+            }
         }
     }
 }

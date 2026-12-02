@@ -14,9 +14,11 @@ import UniformTypeIdentifiers
 /// PC's region picker is left out too, since this build runs PAL only. What the PC and the Quest do
 /// not have: Import and Export move the whole profile between devices, its identity included
 /// (ProfileTransfer), with what an import replaces backed up first.
+///
+/// The store is the launcher's, which the sidebar's card of the primary licence reads too.
 struct ProfilesView: View {
     @EnvironmentObject private var model: GameModel
-    @StateObject private var store = ProfileStore()
+    @EnvironmentObject private var store: ProfileStore
     @State private var importing = false
     /// The carousel's page: the VR history, then the numbers.
     @State private var page = 0
@@ -26,46 +28,44 @@ struct ProfilesView: View {
     private static let pictureSide: CGFloat = 260
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Your Retro Rewind licences, as its save holds them and Retro WFC sees them online. Rename a licence or change its Mii in the game's License Settings.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                transfer
-                if let snapshot = store.snapshot, snapshot.any, let license = store.current {
-                    slots(snapshot)
-                    HStack(alignment: .top, spacing: 28) {
-                        card(license)
-                            .frame(width: 300)
-                        VStack(alignment: .leading, spacing: 16) {
-                            Picker("Page", selection: $page) {
-                                Text("VR History").tag(0)
-                                Text("Stats").tag(1)
+        VStack(spacing: 0) {
+            PageHeader(title: "My profiles") { transferButtons }
+                .padding(.horizontal, 24)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Your Retro Rewind licences, as its save holds them and Retro WFC sees them online. Rename a licence or change its Mii in the game's License Settings.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Palette.neutral400)
+                    transferStatus
+                    if let snapshot = store.snapshot, snapshot.any, let license = store.current {
+                        slots(snapshot)
+                        HStack(alignment: .top, spacing: 28) {
+                            card(license)
+                                .frame(width: 300)
+                            VStack(alignment: .leading, spacing: 16) {
+                                HStack(spacing: 0) {
+                                    LauncherTab(title: "VR History", selected: page == 0) { page = 0 }
+                                    LauncherTab(title: "Stats", selected: page == 1) { page = 1 }
+                                }
+                                .padding(.leading, -14)
+                                if page == 0 {
+                                    VrHistoryView(friendCode: license.friendCode, generation: store.generation)
+                                } else {
+                                    stats(license)
+                                }
                             }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .fixedSize()
-                            if page == 0 {
-                                VrHistoryView(friendCode: license.friendCode, generation: store.generation)
-                            } else {
-                                stats(license)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else if store.loaded {
-                    GroupBox("No profiles") {
-                        Text("You have to play Retro Rewind at least once in order to see your profiles listed here, or import a profile from another device.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else if store.loaded {
+                        empty
                     }
                 }
+                .padding(.horizontal, 24)
+                .padding(.top, 18)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .navigationTitle("My profiles")
         .onAppear {
             store.refresh()
             store.watchRooms()
@@ -93,31 +93,54 @@ struct ProfilesView: View {
         }
     }
 
-    /// Import and Export: the whole profile, from or to a zip the player picks.
-    private var transfer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Button {
-                    whenGameClosed { importing = true }
-                } label: {
-                    Label("Import…", systemImage: "square.and.arrow.down")
-                }
-                Button {
-                    whenGameClosed { store.export(store.current) }
-                } label: {
-                    Label("Export…", systemImage: "square.and.arrow.up")
-                }
-                if let doing = store.transferring {
-                    ProgressView()
-                    Text(doing).font(.callout).foregroundStyle(.secondary)
-                }
+    /// Import and Export, beside the page's title: the whole profile, from or to a zip the player picks.
+    private var transferButtons: some View {
+        HStack(spacing: 10) {
+            Button {
+                whenGameClosed { importing = true }
+            } label: {
+                Label("Import…", systemImage: "square.and.arrow.down")
             }
-            .buttonStyle(.bordered)
-            .disabled(store.transferring != nil)
-            if !store.notice.isEmpty {
-                Label(store.notice, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
+            Button {
+                whenGameClosed { store.export(store.current) }
+            } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
             }
         }
+        .buttonStyle(.launcherSecondary)
+        .disabled(store.transferring != nil)
+    }
+
+    /// What Import or Export is doing, and what it did.
+    @ViewBuilder private var transferStatus: some View {
+        if let doing = store.transferring {
+            HStack(spacing: 10) {
+                ProgressView().tint(Palette.primary400)
+                Text(doing).font(.system(size: 15)).foregroundStyle(Palette.neutral400)
+            }
+        }
+        if !store.notice.isEmpty {
+            Banner(text: store.notice, kind: .success)
+        }
+    }
+
+    /// WheelWizard's empty page (EmptyPageInfo): a save with no licence yet.
+    private var empty: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 56))
+                .foregroundStyle(Palette.neutral600)
+            Text("No profiles")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(Palette.neutral300)
+            Text("You have to play Retro Rewind at least once in order to see your profiles listed here, or import a profile from another device.")
+                .font(.system(size: 15))
+                .foregroundStyle(Palette.neutral400)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 60)
     }
 
     /// The saves and the NAND are the game's while it runs.
@@ -131,30 +154,35 @@ struct ProfilesView: View {
 
     // MARK: The licences
 
-    /// One tab per licence slot; an empty slot reads No license and cannot be picked.
+    /// WheelWizard's ProfileSelector (bg_profile_slots): one slot per licence in a bordered strip,
+    /// the chosen one filled; an empty slot reads No license and cannot be picked.
     private func slots(_ snapshot: ProfileStore.Snapshot) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             ForEach(snapshot.licenses.indices, id: \.self) { index in
                 let license = snapshot.licenses[index]
                 let chosen = index == store.slot
+                let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
                 Button {
                     store.slot = index
                 } label: {
                     Text(license.map(ProfileStore.displayName) ?? "No license")
+                        .font(.system(size: 16, weight: chosen ? .medium : .regular))
                         .italic(license == nil)
                         .lineLimit(1)
+                        .foregroundStyle(chosen ? Palette.neutral50 : (license == nil ? Palette.neutral500 : Palette.neutral200))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(chosen ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.06)))
-                        .foregroundStyle(license == nil ? .secondary : .primary)
-                        .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 12))
+                        .frame(height: 44)
+                        .hoverFill(chosen || license == nil ? .clear : Palette.neutral800, in: shape)
+                        .background(chosen ? Palette.neutral900 : .clear, in: shape)
                 }
-                .buttonStyle(.plain)
-                .hoverEffect()
+                .buttonStyle(LauncherPlainButtonStyle())
                 .disabled(license == nil)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             }
         }
+        .padding(4)
+        .background(Palette.neutral950, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.neutral600, lineWidth: 1))
     }
 
     /// UserProfilePage's card: the Mii turned three-quarters (CurrentUserSideProfile) in a frame
@@ -165,22 +193,31 @@ struct ProfilesView: View {
         return VStack(alignment: .leading, spacing: 14) {
             miiPicture(license)
                 .frame(width: Self.pictureSide, height: Self.pictureSide)
-                .background(RoundedRectangle(cornerRadius: 24).fill(Color.primary.opacity(0.06)))
-                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(online ? Color.wheelWizard : Color.secondary.opacity(0.3), lineWidth: online ? 3 : 1))
-                .shadow(color: online ? Color.wheelWizard.opacity(0.6) : .clear, radius: 18)
+                // WheelWizard blurs a Primary200 glow behind an online licence's Mii (bg_profile_glow).
+                .background {
+                    if online {
+                        Circle().fill(RadialGradient(colors: [Palette.primary200.opacity(0.5), Palette.primary200.opacity(0)],
+                                                     center: .center, startRadius: 0, endRadius: Self.pictureSide / 2))
+                    }
+                }
+                .background(Palette.neutral900, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(online ? Palette.primary400 : Palette.neutral600, lineWidth: online ? 2 : 1))
                 .accessibilityLabel(online ? "Online" : "Offline")
             if online {
                 Label("Online", systemImage: "circle.fill")
-                    .font(.callout)
-                    .foregroundStyle(Color.wheelWizard)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.primary400)
             }
             Text(ProfileStore.displayName(license))
-                .font(.title.bold())
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(Palette.neutral100)
                 .lineLimit(1)
             if !license.friendCode.isEmpty {
                 HStack(spacing: 10) {
                     Text(license.friendCode)
-                        .font(.title3.monospacedDigit())
+                        .font(.system(size: 19).monospacedDigit())
+                        .foregroundStyle(Palette.neutral300)
                         .textSelection(.enabled)
                     Button {
                         UIPasteboard.general.string = license.friendCode
@@ -188,23 +225,23 @@ struct ProfilesView: View {
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(LauncherButtonStyle(kind: .secondary, height: 38, iconOnly: true))
                     .help("Copy friend code")
                     .accessibilityLabel("Copy friend code")
                 }
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Button {
                     store.makePrimary(license.slot)
                     say("Set profile as primary")
                 } label: {
                     Label("Make Primary", systemImage: primary ? "largecircle.fill.circle" : "circle")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(LauncherButtonStyle(kind: .secondary, height: 40))
                 .disabled(primary)
-                Text("The primary profile is the one this tab opens on.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("The primary profile is the one this page opens on and the sidebar shows.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.neutral400)
             }
             let badges = store.badges[license.friendCode] ?? []
             if !badges.isEmpty {
@@ -214,7 +251,9 @@ struct ProfilesView: View {
                 }
             }
             if !notice.isEmpty {
-                Label(notice, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Palette.primary300)
             }
         }
     }
@@ -244,12 +283,13 @@ struct ProfilesView: View {
     private var silhouette: some View {
         Image(systemName: "person.fill")
             .font(.system(size: 110))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.neutral600)
     }
 
-    /// The carousel's second page: the licence's ratings and race counts.
+    /// The second page: the licence's ratings and race counts, on WheelWizard's stat cards
+    /// (the Quest's Launcher.StatCard).
     private func stats(_ license: RksysProfiles.License) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 40, verticalSpacing: 20) {
+        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
             GridRow {
                 stat("VR", "Versus Rating", "\(license.vr)")
                 stat("BR", "Battle Rating", "\(license.br)")
@@ -259,15 +299,25 @@ struct ProfilesView: View {
                 stat("Total games played", nil, "\(license.races)")
             }
         }
-        .padding(.top, 8)
+        .padding(.top, 4)
     }
 
     private func stat(_ title: String, _ full: String?, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.callout.bold())
-            if let full { Text(full).font(.caption).foregroundStyle(.secondary) }
-            Text(value).font(.largeTitle.bold().monospacedDigit())
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Palette.neutral300)
+            if let full {
+                Text(full).font(.system(size: 13)).foregroundStyle(Palette.neutral400)
+            }
+            Text(value)
+                .font(.system(size: 32, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Palette.neutral100)
+                .padding(.top, 4)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.neutral900, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private func say(_ message: String) {
@@ -457,9 +507,4 @@ struct BadgeView: View {
     private func rgb(_ value: UInt32) -> Color {
         Color(.sRGB, red: Double(value >> 16 & 0xFF) / 255, green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
-}
-
-extension Color {
-    /// WheelWizard's primary colour (primary_400), which marks a licence online and draws its VR.
-    static let wheelWizard = Color(.sRGB, red: 0x01 / 255, green: 0xCB / 255, blue: 0xA5 / 255)
 }

@@ -98,7 +98,7 @@ The SwiftUI `ImmersiveSpace` always opens in *mixed* immersion, where the
 compositor blends the drawable over the surroundings by alpha. Whether the
 room shows is the game's live `[vr] passthrough` setting alone (the same one
 as on the Quest, on by default; "Show my room around the menu screen" in the
-launcher's Settings > Virtual screen, "Passthrough around the menu screen" in
+launcher's Settings > VR > Virtual screen, "Passthrough around the menu screen" in
 the settings panel). It reaches the provider as `xr_visionos_set_frame_environment`: when set,
 frames outside an immersive race clear the drawable transparent, so the room
 frames the virtual screen and the immersive window; immersive races draw
@@ -207,11 +207,11 @@ apply as on the desktop. Haptics are no-ops.
   (`runtime/include/platform/visionos/visionos_host.h`), as the Quest launcher
   loads `libmain.so`. That order matters: dozens of the runtime's globals read
   `Config.toml` in their static initialisers, which run when the framework
-  loads, so the launcher's Settings tab has to have written the file first.
+  loads, so the launcher's Settings page has to have written the file first.
   `main()` becomes `mkw_runtime_main`, called on a 64 MiB game thread by the
   bridge in `runtime/src/platform/visionos/visionos_host.mm`. One process
   holds one game (they define the same runtime); switching means relaunching.
-- **Retro Rewind and its pack.** The Play tab's picker (`GameChoice`,
+- **Retro Rewind and its pack.** Home's game switch (`GameChoice`,
   `GameModel.swift`) chooses the game, remembered in `UserDefaults`. The pack
   the modded game reads (`[paths] retro_rewind_root = "RetroRewind6"`, next
   to `DATA`) is fetched by `visionos/App/RetroRewindPack.swift`, a port of the
@@ -311,7 +311,7 @@ apply as on the desktop. Haptics are no-ops.
 - **Directories.** The app's `Documents/WiiCompiled` folder holds `Config.toml`,
   `DATA` (the extracted disc), `NAND` and `Logs`; it is visible in the Files
   app and through Finder file sharing (`UIFileSharingEnabled`). The Mii parts
-  the Miis tab downloads live apart from it, in `Application Support/MiiRendering`. Bundled
+  My Miis downloads live apart from it, in `Application Support/MiiRendering`. Bundled
   resources (`wii_bootstrap/`, `dsp_coef.bin`, `initial_pipeline_cache.db`)
   live at the bundle root, where `RuntimePlatform::ExecutableDirectory()` finds
   them (`host_platform.cpp`). The runtime's transcript is mirrored to the
@@ -325,13 +325,26 @@ apply as on the desktop. Haptics are no-ops.
 
 ### The app
 
-`visionos/App/` is a SwiftUI app: a launcher `WindowGroup` with a Play tab
-(the game picker, disc status, the folder paths, Retro Rewind's pack, Play), a
-Profiles tab when the app carries Retro Rewind, a Miis tab and a Settings tab;
-the game's window (`GameWindowView`); and an `ImmersiveSpace` whose content is
+`visionos/App/` is a SwiftUI app: a launcher `WindowGroup`; the game's window
+(`GameWindowView`); and an `ImmersiveSpace` whose content is
 a `CompositorLayer` (dedicated layout, `bgra8Unorm_srgb`, `depth32Float`,
 foveated when `[vr] foveation` is on and the device supports it), whose
 `LayerRenderer` goes to the provider.
+
+The launcher is laid out as the PC launcher (WheelWizard VR) and the Quest's
+are, in Wheel Wizard's palette (`LauncherTheme.swift`, the Quest's
+`colors.xml`): an opaque window with a sidebar (the app's name, the primary
+Retro Rewind licence's card, the pages under General, and a bottom bar with the
+info menu, Settings and the version) beside the open page. The pages are Home
+(`HomeView`), My profiles when the app carries Retro Rewind, My Miis and
+Settings. Home is the Quest's: the wheel trails behind a tall card with the
+game switch when the app carries both games, the game's title and one main
+button that is always the next step (Check again while `DATA` is missing or
+incomplete, Download or Update Retro Rewind while the pack is not playable, Play,
+Show game while the game runs), and a banner over the page for what is missing
+or went wrong. visionOS never tells an app where the eyes rest, so the
+controls' hover colours are custom hover effects the system draws
+(`hoverFill`).
 
 Play starts the game thread at once and opens the game window, an ordinary
 window in the Shared Space, so the player's other apps stay usable beside it
@@ -347,7 +360,7 @@ view, and the view last put in a window takes it. Its ornament holds Settings
 screen it closes the launcher, which visionOS would not let go while it was the
 app's last window. With no game behind it (visionOS restores it when the app
 is launched again, or the game ended) the window shows the launcher itself, and
-Play turns it back into the game. The launcher offers Show game for a game
+Play turns it back into the game. Home offers Show game for a game
 window the player closed. The game's audio is anchored to the listener rather
 than to a window.
 
@@ -451,10 +464,12 @@ frame-first pacing (VR interpolation) a session that stops while the pacing
 thread repeats the retained frame ends that frame through the usual cancel or
 submission instead of failing (`OpenXRMetalBackend::RepeatFrame`).
 
-The Settings tab mirrors the Quest launcher's Settings page
-(`android/.../launcher/SettingsPage.kt`) for what the Vision Pro supports:
-camera, headset (render scale, foveated rendering, frame interpolation), virtual
-screen, rendering, controls, volume, files and diagnostics. It edits `Config.toml` with
+The Settings page mirrors the Quest launcher's (`android/.../launcher/SettingsPage.kt`)
+for what the Vision Pro supports, in the same tabs: VR (race view, headset render
+scale, foveated rendering, frame interpolation, virtual screen), Camera,
+Graphics, Controls (with what each hand gesture is), Audio, Other (the folders,
+the Retro Rewind pack's state, diagnostics) and About (the version, how to play,
+credits, licence); the Quest's Voice tab has no counterpart. It edits `Config.toml` with
 `visionos/App/TomlConfig.swift`, a port of the Quest's `TomlConfig.kt` that
 follows `RuntimeConfigFile::WriteSetting` line for line, so comments and keys it
 does not know survive. Every change is saved at once and applies at Play. A
@@ -463,7 +478,7 @@ watchdog polls the bridge: when the runtime returns, the launcher says so.
 the runtime keeps process-wide state (the fixed guest reservation, HLE
 singletons) a second start would trip over.
 
-The Miis tab is the Quest launcher's My Miis (`docs/quest-port.md`, "My Miis"),
+My Miis is the Quest launcher's My Miis (`docs/quest-port.md`, "My Miis"),
 ported to Swift, so a player can go online under their own Mii instead of a
 guest. `MiisView` lists the Miis of the Wii's Mii database in the game's NAND,
 `shared2/menu/FaceLib/RFL_DB.dat`, favourites first, and makes, edits,
@@ -475,7 +490,7 @@ both games: Retro Rewind's Riivolution save redirect covers only the title's
 data folder. The NAND is found as the runtime finds it: `[paths] nand_root`
 resolved against `Config.toml`'s folder, else `Documents/WiiCompiled/NAND`
 (`GameStorage.nandDirectory`, `RuntimeNandPath` in `nand_path.h`).
-`MiiDatabase.swift` is `MiiDatabase.kt`: a new NAND has no database, so the tab
+`MiiDatabase.swift` is `MiiDatabase.kt`: a new NAND has no database, so the page
 creates the Wii's empty one the first time it opens (the hidden database's
 10,000 entries linked to nothing, `0x7FFF`); every change checks the file's
 CRC-16/XMODEM first and refuses a corrupt file, and writes through a temporary
@@ -510,7 +525,7 @@ never in the app. Until then Miis show as silhouettes and the editor's choices
 as numbers. `MiiImages` draws on two threads and caches by look; the editor's
 face is drawn one request at a time, so a burst of changes costs one render.
 
-The Profiles tab is the Quest launcher's My profiles (`docs/quest-port.md`), the
+My profiles is the Quest launcher's My profiles (`docs/quest-port.md`), the
 PC's UserProfilePage. It shows only when the app carries Retro Rewind, whose save
 it reads: online play is Retro Rewind's, on Retro WFC, and the unmodded game has
 no server to reach. `ProfilesView` shows the four licences of the save the pack's
@@ -518,27 +533,29 @@ Riivolution XML redirects to, `riivolution/save/RetroWFC/RMCP/rksys.dat` in the
 virtual SD card around the pack (`RiivoFindXmls`, `GameStorage.retroRewindSave`),
 one at a time. Each has its Mii turned three-quarters, its name, its friend code
 (derived from the profile ID as `FriendCodeGenerator` does) with Copy, Make
-Primary (the licence the tab opens on) and WheelWizard's badges, beside a VR
+Primary (the licence the page opens on) and WheelWizard's badges, beside a VR
 History page and a Stats page (VR, BR, games won and played). The VR and BR come
 from Pulsar's `RRRating.pul` in the NAND when it knows the profile
 (`RksysProfiles.swift`, the PC's `RRratingReader`). Retro WFC's public API gives
 the rest (`RetroWfc.swift`, `ProfileStore`):
 - A licence is Online, with a glow, while its friend code is in one of
-  `/api/roomstatus`'s rooms, asked every 40 s while the tab is on screen.
+  `/api/roomstatus`'s rooms, asked every 40 s while the page is on screen.
 - `VrHistoryView` draws `/api/leaderboard/player/<fc>/history?days=N` with Swift
   Charts, by time or by match, over the PC's periods, and reloads whenever the
-  tab reads the save again.
+  page reads the save again.
 - `/api/leaderboard/player/<fc>` gives the Mii the licence last played with and
   Retro WFC's 64-pixel picture of it, kept in the app's caches.
 
 The Mii shown is the one of the Mii database with the licence's ID, as the PC
-looks it up, so a Mii made in the Miis tab shows once a licence takes it; else
+looks it up, so a Mii made in My Miis shows once a licence takes it; else
 Retro WFC's, while its ID is still the licence's; and Retro WFC's picture until
 the Mii parts are downloaded. Renaming a licence and changing its Mii are the
-game's License Settings. The Quest's and the PC's sidebar card has no
-counterpart, since the launcher has no sidebar.
+game's License Settings. The sidebar's card shows the primary licence (else
+the first) the same way, as the Quest's and the PC's do, and opens My profiles;
+the launcher reads the save for it when it opens, when the app comes back to
+the front and when the game starts or ends.
 
-The tab's **Import** and **Export** move a whole profile between devices, which
+The page's **Import** and **Export** move a whole profile between devices, which
 neither the PC nor the Quest does (`ProfileTransfer`). Retro WFC ties a profile
 to its console. Each licence keeps its own login IDs in `rksys.dat`, but the
 login also sends the console's serial (`csnum`, `setting.txt`'s CODE and SERNO;
@@ -730,7 +747,7 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   4.4 ms) to a locked 60, and a Ghost Valley 2 race holds 60 FPS in stereo with
   a 5 to 6.5 ms GPU span per frame.
 
-- The Miis tab: the Swift renderer draws what the Quest's Kotlin one draws,
+- My Miis: the Swift renderer draws what the Quest's Kotlin one draws,
   pixel for pixel. On the real Mii parts, 555 of 555 pictures were identical to
   the Kotlin sources' own output: 164 Miis covering every part and colour, with
   and without bodies, turned three-quarters and whole, and every flat part's
@@ -739,12 +756,12 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   `MiiIds.encodeSettings` writes the same bytes as `RuntimeNandSettings::EncodeNew`
   on 3,005 serials, and the runtime's `Read`, `HasIdentity` and `Ensure` accept
   the launcher's `setting.txt` and leave it as it is. In the visionOS simulator
-  the tab created the database, drew the list and the editor's pages, and made,
+  the page created the database, drew the list and the editor's pages, and made,
   renamed and saved Miis; the new Mii carried the system ID the runtime derives.
   On an Apple M1 Max a list picture takes 4.5 ms to draw and the editor's
-  600-pixel face 14 ms. On the device, Miis made in the tab were offered in the
+  600-pixel face 14 ms. On the device, Miis made there were offered in the
   game.
-- The Profiles tab: the Quest's `RksysProfilesTest` and `RetroWfcTest` pass on
+- My profiles: the Quest's `RksysProfilesTest` and `RetroWfcTest` pass on
   the Swift port. On a Quest's Retro Rewind save it read the licence, its
   friend code, `RRRating.pul`'s VR and its Mii from the Mii database. In the
   simulator it showed them with Retro WFC's live VR history, and with faked
@@ -758,7 +775,14 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
     damaged parts were refused.
   - In the simulator the confirmation sheet, the import and Export's
     destination picker ran.
-  - Neither the Profiles tab nor its Import and Export has run on a headset yet.
+  - Neither My profiles nor its Import and Export has run on a headset yet.
+- The launcher's Wheel Wizard layout, in the simulator (the launcher alone, its
+  games not embedded): Home with no disc, with an incomplete `DATA`, ready to
+  play, and on Retro Rewind without its pack; the sidebar's card and My profiles
+  on a synthetic save; My Miis; every Settings tab. On the Vision Pro the
+  layout, its colours and the window's size look right, hover colours included
+  (custom hover effects, which visionOS draws where the eyes rest, so the
+  simulator, run without a pointer, never showed them).
 - The `openxr-work` merge (upstream v0.9.3 and v0.9.4, voice chat, the Quest
   work), on the device: `Make-VisionOS-App.command --retranslate` translates
   both games and builds, signs and installs the app, and both games start
@@ -880,3 +904,6 @@ stronger than the Quest's XR2 but drives two 1920 x 1824 eyes at 90 Hz).
 - One game run per app launch.
 - No launcher-side disc extraction: the disc is extracted on a computer and
   copied over.
+- The launcher has the Quest's General pages but not its Patches page (mods
+  from GameBanana) or its Online pages (Rooms, Leaderboard, Friends), nor the
+  Wheel Wizard team's status in the sidebar.

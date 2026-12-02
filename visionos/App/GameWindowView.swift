@@ -47,7 +47,9 @@ struct GameWindowView: View {
                 // the game ended) is always what the player finds; Play turns it back into
                 // the game's window.
                 LauncherView()
-                    .glassBackgroundEffect()
+                    // The launcher is opaque, in Wheel Wizard's colours: like the game's
+                    // picture, it takes the corners of visionOS's own windows itself.
+                    .clipShape(RoundedRectangle(cornerRadius: Self.windowCornerRadius, style: .continuous))
             }
         }
         // A controller's buttons go to the game through the Game Controller framework, not as

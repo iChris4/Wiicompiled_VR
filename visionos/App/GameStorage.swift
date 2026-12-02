@@ -49,11 +49,15 @@ enum GameStorage {
     enum DiscStatus { case missing, incomplete, ready }
 
     /// Whether DATA holds what the runtime's DVD layer accepts: the whole extracted partition,
-    /// not just its files/ folder (as android/.../GameStorage.kt checks it).
+    /// not just its files/ folder (as android/.../GameStorage.kt checks it). DATA is created
+    /// empty (prepare) so the player finds where the disc goes: with nothing in it yet, the disc
+    /// is missing, not incomplete.
     static var discStatus: DiscStatus {
         let manager = FileManager.default
         var isDirectory: ObjCBool = false
-        guard manager.fileExists(atPath: discDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        guard manager.fileExists(atPath: discDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              let entries = try? manager.contentsOfDirectory(atPath: discDirectory.path),
+              entries.contains(where: { !$0.hasPrefix(".") }) else {
             return .missing
         }
         let files = discDirectory.appendingPathComponent("files").path

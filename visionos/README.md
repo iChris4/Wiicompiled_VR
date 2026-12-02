@@ -8,8 +8,9 @@ own disc, follow [`../docs/visionos-getting-started.md`](../docs/visionos-gettin
 - `CMakeLists.txt`: the Xcode project (the runtime tree as a subdirectory, the
   SwiftUI app embedding the games as frameworks, WiiCompiled and, when
   translated, Retro Rewind, and loading the chosen one at Play).
-- `App/`: the SwiftUI sources (launcher with Play, Profiles, Miis and Settings
-  tabs, the game picker, the Retro Rewind pack downloader, the game loader,
+- `App/`: the SwiftUI sources (launcher in Wheel Wizard's layout, a sidebar
+  with Home, My profiles, My Miis and Settings, the game switch, the Retro
+  Rewind pack downloader, the game loader,
   Retro Rewind's licences with their Retro WFC data and profile import and
   export, the Mii database editor
   and its picture renderer, the Config.toml editor), `Info.plist` and
