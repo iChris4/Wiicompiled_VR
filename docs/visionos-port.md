@@ -601,8 +601,9 @@ build from the user's disc.
 
 The steps by hand, for development:
 
-Prerequisites: an Apple Silicon Mac, Xcode 16 or later with the visionOS
-platform installed, CMake 3.28+, Ninja, Python 3, git, and a .NET SDK, 8 or later,
+Prerequisites: an Apple Silicon Mac, Xcode 26 or later with the visionOS
+platform installed (the provider calls `cp_frame_query_drawables`, which only
+the visionOS 26 SDK declares), CMake 3.28+, Ninja, Python 3, git, and a .NET SDK, 8 or later,
 for the translator (built for .NET 8, it rolls forward to a newer runtime when 8
 is absent). An Apple ID (a free personal team suffices for a headset paired
 with the Mac) for signing.

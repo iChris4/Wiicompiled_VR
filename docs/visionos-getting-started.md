@@ -60,7 +60,7 @@ The dev strap is not required, but the disc copy (2.5 GB) is far faster over one
 ### 4. Get the project
 
 ```bash
-git clone --branch vision-pro https://github.com/iChris4/Wiicompiled_VR.git
+git clone https://github.com/iChris4/Wiicompiled_VR.git
 cd Wiicompiled_VR
 ```
 
@@ -140,7 +140,7 @@ drops the connection (the script retries).
 | Add or remove Retro Rewind | Run the script with or without `--retro-rewind download` (the game is retranslated) |
 | Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. Run `--retro-rewind download --retranslate`, then press **Update to** *version* on the launcher's **Home**, which downloads only what changed |
 | Change graphics or controls | The launcher's **Settings**, or `Config.toml` in the Files app (On My Apple Vision Pro > WiiCompiled Vision > WiiCompiled) |
-| Sharper races | **Settings > Headset > Foveated rendering** (on unless you turned it off): the part of the race you look at is drawn in more detail. **Render resolution** then sets visionOS's render quality; lower it if races stutter |
+| Sharper races | **Settings > VR > Foveated rendering** (on unless you turned it off): the part of the race you look at is drawn in more detail. **Headset render scale** then sets visionOS's render quality; lower it if races stutter |
 | Make, change or share a Mii | The launcher's **My Miis** (it imports and exports `.mii` files); then in the game, **License Settings > Change Mii** |
 | See your friend code, VR and VR history | The launcher's **My profiles**, once you have played Retro Rewind |
 | Move your profile to or from another device | **My profiles > Export…** and **Import…**: one zip with the saves, the Miis and the console identity. Play online with it on one device at a time |
