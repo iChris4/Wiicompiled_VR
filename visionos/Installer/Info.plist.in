@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>WiiCompiled Vision Installer</string>
+	<key>CFBundleExecutable</key>
+	<string>WiiCompiledVisionInstaller</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.wiicompiled.vision-installer</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>WiiCompiled Vision Installer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string></string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>MKWRepositoryRoot</key>
+	<string></string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>To read your disc image, and the project if it is there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>To read your disc image, and to build in the project if it is there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>To read your disc image, and to build in the project if it is there.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>To read your disc image, and the project if it is there.</string>
+</dict>
+</plist>

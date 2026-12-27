@@ -333,7 +333,7 @@ foveated when `[vr] foveation` is on and the device supports it), whose
 
 The launcher is laid out as the PC launcher (WheelWizard VR) and the Quest's
 are, in Wheel Wizard's palette (`LauncherTheme.swift`, the Quest's
-`colors.xml`): an opaque window with a sidebar (the app's name, the primary
+`colors.xml`, shared with [the installer app](#the-installer-app)): an opaque window with a sidebar (the app's name, the primary
 Retro Rewind licence's card, the pages under General, and a bottom bar with the
 info menu, Settings and the version) beside the open page. The pages are Home
 (`HomeView`), My profiles when the app carries Retro Rewind, My Miis and
@@ -591,7 +591,8 @@ Dolphin.ini.
 
 Players: follow [`visionos-getting-started.md`](visionos-getting-started.md);
 `visionos/Make-VisionOS-App.command` runs every step below from the disc image
-to the app on the headset, skipping what is already done. There is no
+to the app on the headset, skipping what is already done, and
+[the installer app](#the-installer-app) runs that script behind a window. There is no
 distributable build and there cannot be one: visionOS runs only code signed
 by Apple or by the device's own developer, an app may not load code it did not
 ship with (so the Quest's on-device compilation has no equivalent), and a
@@ -646,6 +647,9 @@ with the Mac) for signing.
    the generated Xcode project instead, for signing setup or debugging. The
    Dawn package goes in by URL with its SHA-256, so a rebuilt package (a new
    patch) replaces the copy FetchContent unpacked into the build folder.
+   After an Xcode update the CMake cache still names the old SDK's folder, which
+   is gone; the script notices, cuts the cache down to its `MKW_VISIONOS_*`
+   values (the team, the bundle identifier) and configures again.
    Retro Rewind is embedded whenever the translation has it;
    `--retro-rewind-dir` names the pack folder the mod was translated from, so
    the app knows which pack version to install on the headset
@@ -661,7 +665,8 @@ with the Mac) for signing.
    it does not find exactly one team (from the valid Apple Development
    certificates, then Xcode's `IDEProvisioningTeamByIdentifier` and older
    `IDEProvisioningTeams`), it asks in the Terminal for a number from the list
-   or a pasted Team ID.
+   or a pasted Team ID; the installer app offers the same teams, starting from the one that
+   signed the last build.
 
    By hand:
 
@@ -687,6 +692,36 @@ with the Mac) for signing.
 Sideloading with a free Apple ID re-signs weekly and allows three apps on the
 device; the capabilities used here (Extended Virtual Addressing, Increased
 Memory Limit) are ordinary Xcode capabilities.
+
+### The installer app
+
+`visionos/Installer/` is WiiCompiled Vision Installer, a SwiftUI Mac app (macOS 14 or later)
+laid out as Wheel Wizard is: the sidebar with the headset in place of the profile, Home with the
+wheel trails, the game switch and one main button that is always the next step, This Mac, Build and
+Settings. It compiles the headset launcher's `LauncherTheme.swift` and `WheelTrails.swift`, which
+is where the look lives; `LauncherMetrics` holds the sizes that differ.
+
+It knows nothing about building. `Make-VisionOS-App.command` stays the one place that does, and
+the app starts it in two ways:
+
+- `--check` reports what the Mac has and lacks, and what earlier runs left: the teams, the
+  headsets, the extracted disc, the pack, the translation, and the built app with its signature's
+  expiry and team. Step 1 of a build uses the same functions but stops at the first thing missing.
+- a build, with the player's choices as the script's options and no Terminal for it to ask
+  questions in.
+
+With `MKW_BUILD_EVENTS=1` the scripts print a `MKWCBUILD:<KIND>:<fields>` line beside each
+message meant for people; `ScriptOutput.swift` parses them and `BuildProgress.swift` turns them
+into steps, progress and failures. `MKWCBUILD:STEP:` lines are printed with or without it, as the
+other platforms' build scripts do. `xcodebuild` never says how much is left, so the app counts the
+sources of `WiiCompiledVision` and its dependencies in the generated Xcode project and compares
+the files compiled so far; once nine tenths of them have objects the build is an update, and only
+the number of compiled files is shown (unless the SDK changed, which compiles them all again).
+
+`Build-Installer.sh` compiles the app with `swiftc`, signs it ad hoc and writes the project's
+place into its `Info.plist`. It needs Xcode, since the Command Line Tools do not carry SwiftUI's macros;
+without it, a double-clicked script says so and asks its questions in the Terminal. The logs of
+the last ten runs are in `~/Library/Logs/WiiCompiled Vision Installer`.
 
 ## Validation status
 
@@ -827,6 +862,22 @@ OpenXR input to the game, to HIDAPI, which it turns off on visionOS, so
   100 Hz; the late ones now missed by 0.1 to 0.9 ms instead of 6 to 7), and 0.2
   with the adaptive lead as well (8 in 431 s, with minutes at a time without
   one). The player noticed no lurch in that last session.
+
+- The installer app (2026-12-27, Apple M1 Max, Xcode 27.3):
+  - `Make-VisionOS-App.command` without arguments builds and opens it, and with the
+    Command Line Tools in Xcode's place goes on to its Terminal questions.
+  - A whole build with Retro Rewind and *Install on the headset* off, from Dawn to the
+    signed app, on an extracted disc and an existing translation. It was the first since Xcode
+    went from the visionOS 27.2 SDK to 27.3, which stopped it until `Build-VisionOS.sh`
+    handled that; the 1,002 files counted from the Xcode project were the 1,002 compiled, and
+    the app kept its team and bundle identifier.
+  - A Mac without tools, team or headset, the downloads, the wait for the headset, failures
+    and Cancel, with a stand-in script playing them.
+  - *Build and install* on a Vision Pro that already had the disc: the app was built,
+    installed and launched, in 1 min 42 s.
+  - Not run from the app yet: the disc copy and Sign again on a real headset, extracting a
+    disc and translating, and its buttons that install the build tools and the visionOS
+    platform.
 
 Not done: comfort tuning of the projection quad depth, the gesture thresholds,
 `render_scale`. Things to expect to tune first on hardware: the constant depth the

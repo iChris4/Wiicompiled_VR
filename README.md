@@ -254,8 +254,8 @@ For a step-by-step guide on compiling both WiiCompiled and Retro Rewind from sou
 
 The Meta Quest build is described in [`docs/quest-port.md`](docs/quest-port.md). For the Apple Vision Pro
 (experimental, hands and a Bluetooth controller for input) follow
-[`docs/visionos-getting-started.md`](docs/visionos-getting-started.md): one script takes your own disc to the
-headset from a Mac with Xcode (there is no build to download; visionOS only runs apps you signed yourself).
+[`docs/visionos-getting-started.md`](docs/visionos-getting-started.md): a Mac app takes your own disc to the
+headset, on a Mac with Xcode (there is no build to download; visionOS only runs apps you signed yourself).
 The port's design is in [`docs/visionos-port.md`](docs/visionos-port.md).
 
 ## FAQ

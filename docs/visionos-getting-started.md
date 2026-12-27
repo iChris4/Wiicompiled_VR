@@ -1,9 +1,9 @@
 # Mario Kart Wii on Apple Vision Pro: from your disc to the headset
 
 This guide takes you from a Mario Kart Wii disc image you own to WiiCompiled
-running on your Apple Vision Pro, in stereo, with your hands. One script does
-the work; this page tells you what to install first, what to expect, and what
-to do when something stops.
+running on your Apple Vision Pro, in stereo, with your hands. A Mac app,
+WiiCompiled Vision Installer, does the work; this page tells you what to install
+first, what to expect, and what to do when something stops.
 
 The app is not on the App Store and cannot be: visionOS only runs code Apple
 or *you* signed, so the game has to be translated and built on your own Mac,
@@ -25,7 +25,7 @@ downloaded or distributed by this project.
 ### Free or paid account
 
 A free Apple ID signs apps that **stop opening after 7 days** and allows three
-sideloaded apps on the headset. Re-running the script with `--reinstall`
+sideloaded apps on the headset. **Sign again** on the installer's Home
 (a minute or two) makes it good for another week. A paid Apple Developer
 account ($99/year) signs for a year. Everything else is the same.
 
@@ -47,6 +47,8 @@ brew install cmake ninja
 brew install --cask dotnet-sdk
 ```
 
+With Homebrew there, the installer can install these for you (step 5).
+
 ### 3. Pair the headset
 
 1. On the Vision Pro: **Settings > General > Remote Devices**.
@@ -64,23 +66,37 @@ git clone https://github.com/iChris4/Wiicompiled_VR.git
 cd Wiicompiled_VR
 ```
 
-### 5. Run the script
+### 5. Build and install
 
-Either double-click `visionos/Make-VisionOS-App.command` in Finder (it asks for
-the disc image and whether you want Retro Rewind), or in Terminal:
+Double-click `visionos/Make-VisionOS-App.command` in Finder. The first time, it
+builds **WiiCompiled Vision Installer** in a few seconds, then opens it; keep it
+in the Dock if you like. macOS may ask to let it into the folder the project is
+in: allow it. The Terminal window it came from can be closed.
+
+- **This Mac** lists what the build needs, with a button for whatever is
+  missing: it downloads the visionOS platform, installs the build tools with
+  Homebrew, and opens Xcode to sign in or to pair the headset. If Xcode has
+  several teams, choose the one that signs the app there.
+- **Home** has the game switch, **Mario Kart Wii** alone or with **Retro
+  Rewind**, and one button for the next step. Choose your disc image with it, or
+  drop the file on the window, then press **Build and install**.
+- **Build** shows the seven steps below as they happen, with the full output
+  under **Show output**. **Cancel** keeps what is finished: the next build goes
+  on from there.
+- **Settings** has the choices most players never need. The app's bundle
+  identifier is made from your team's id (`org.wiicompiled.vision.` and the id),
+  since the project's own, `org.wiicompiled.vision`, belongs to its developer's
+  team; changing it later installs a second, separate app.
+
+The same in Terminal, without the installer:
 
 ```bash
 visionos/Make-VisionOS-App.command --game ~/Downloads/RMCP01.rvz --retro-rewind download
 ```
 
-Leave out `--retro-rewind download` for the plain game. Without `--game`, the
-script asks for the disc at step 2: drag the image file from Finder onto the
-Terminal window and press Return. If Xcode has several teams, it asks which
-one signs the app; type its number. The app's bundle identifier is made from
-that team's id (`org.wiicompiled.vision.` and the id), since the project's own,
-`org.wiicompiled.vision`, belongs to its developer's team. `--bundle-id`
-chooses another, which the build remembers; changing it later installs a
-second, separate app. The script prints seven steps:
+Leave out `--retro-rewind download` for the plain game. `--check` only reports
+what is missing, and `--terminal` asks for the disc and the game in the Terminal
+window. Either way, these are the steps:
 
 1. **Checking this Mac**: Xcode, the visionOS SDK, the tools, your team, the
    headset. Anything missing stops here with the fix to apply.
@@ -98,7 +114,7 @@ second, separate app. The script prints seven steps:
 7. **Launching** the app.
 
 Keep the headset unlocked and awake during steps 5 to 7; a dozing headset
-drops the connection (the script retries).
+drops the connection (the installer says so and retries).
 
 ### 6. On the headset
 
@@ -133,28 +149,30 @@ drops the connection (the script retries).
 
 ## Later
 
+Each of these is in the installer; the script's options do the same in Terminal.
+
 | You want to | Do |
 | --- | --- |
-| Open the app after the 7-day expiry (free account) | `visionos/Make-VisionOS-App.command --reinstall` |
-| Update to a newer version of this project | `git pull`, then run the script again; it rebuilds what changed |
-| Add or remove Retro Rewind | Run the script with or without `--retro-rewind download` (the game is retranslated) |
-| Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. Run `--retro-rewind download --retranslate`, then press **Update to** *version* on the launcher's **Home**, which downloads only what changed |
+| Open the app after the 7-day expiry (free account) | **Home > Sign again** (`--reinstall`); the installer reminds you two days before |
+| Update to a newer version of this project | `git pull`, then double-click the script and press **Build and install**; it rebuilds what changed. If the update changed the runtime's native functions, **Settings > Translate the game again** (`--retranslate`) |
+| Add or remove Retro Rewind | **Home**'s game switch, then **Build and install** (with or without `--retro-rewind download`); the game is retranslated |
+| Follow a Retro Rewind update that changed `Code.pul` | Online play refuses the old pack. **Settings > Update the pack** (`--retro-rewind download --retranslate`), then press **Update to** *version* on the launcher's **Home**, which downloads only what changed |
 | Change graphics or controls | The launcher's **Settings**, or `Config.toml` in the Files app (On My Apple Vision Pro > WiiCompiled Vision > WiiCompiled) |
 | Sharper races | **Settings > VR > Foveated rendering** (on unless you turned it off): the part of the race you look at is drawn in more detail. **Headset render scale** then sets visionOS's render quality; lower it if races stutter |
 | Make, change or share a Mii | The launcher's **My Miis** (it imports and exports `.mii` files); then in the game, **License Settings > Change Mii** |
 | See your friend code, VR and VR history | The launcher's **My profiles**, once you have played Retro Rewind |
 | Move your profile to or from another device | **My profiles > Export…** and **Import…**: one zip with the saves, the Miis and the console identity. Play online with it on one device at a time |
-| Use another headset or team | `--device UDID`, `--team TEAMID` (another team signs a separate app, with its own data) |
+| Use another headset or team | **Settings** (`--device UDID`, `--team TEAMID`); another team signs a separate app, with its own data |
 
 ## When it stops
 
-The script names what is wrong and what to do. The usual ones:
+The installer and the script name what is wrong and what to do. The usual ones:
 
 - **"Xcode is not installed" / "visionOS platform is required"**: step 1.
   If Xcode is installed but not selected, `sudo xcode-select -s /Applications/Xcode.app`.
 - **"No Apple developer team found"**: sign in to Xcode (step 1.3). If you
-  are signed in, the script also takes your Team ID pasted in, or `--team`.
-  With several teams it asks which one to use.
+  are signed in, the script also takes your Team ID pasted in (`--terminal`), or
+  `--team`. With several teams, choose one under **This Mac**.
 - **"No paired Apple Vision Pro"**: step 3. `xcrun devicectl list devices`
   must list it as `available (paired)`.
 - **"disc is not the supported clean PAL RMCP01 image"**: only the European
@@ -165,10 +183,11 @@ The script names what is wrong and what to do. The usual ones:
   one.
 - **Xcode says the app identifier is not available** (it cannot be registered
   to your team): another team owns that bundle identifier, as with a
-  `build-visionos/` made before the identifier came from your team. Run again
-  with `--bundle-id` and one of your own, such as `com.yourname.wiicompiled`.
+  `build-visionos/` made before the identifier came from your team. Set one of
+  your own, such as `com.yourname.wiicompiled`, in **Settings > Bundle
+  identifier** (`--bundle-id`).
 - **"Failed to install the app on the device"**: unlock the headset and keep
-  it awake; run again with `--reinstall`.
+  it awake, then **Try again**.
 - **Home says nothing from Mario Kart Wii is there yet, or that DATA is incomplete**: the disc copy did not
   finish. Run the script again; it checks the headset and copies again if
   needed. If the game itself stops, its transcript is in the Logs folder next
@@ -181,7 +200,11 @@ The script names what is wrong and what to do. The usual ones:
   for your home network only (**Settings > Wi-Fi**, ⓘ next to the network,
   **Limit IP Address Tracking** off) or everywhere (**Settings > *your name* >
   iCloud > Private Relay**).
-- **Everything else**: the full output is in Terminal; open an issue with it.
+- **The installer does not open**: the script's window says why, then asks its
+  questions there instead, as `--terminal` does. The installer needs Xcode to be
+  built.
+- **Everything else**: open an issue with the full output, which **Settings >
+  Logs** shows in Finder (or which is in Terminal, when you ran the script there).
 
 ## What it does not do
 

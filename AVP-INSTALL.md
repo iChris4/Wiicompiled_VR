@@ -22,7 +22,7 @@ WiiCompiled Vision is the Apple Vision Pro app of this fork of [WiiCompiled](htt
 
 There's no Nintendo code, asset or game data in this repository or its releases. You make the app on your Mac from your own disc.
 
-1. Give your disc image to `visionos/Make-VisionOS-App.command` (see *Build from source*): pass `--game /path/to/RMCP01.rvz`, drag the file onto the Terminal window when the script asks, or pick it in the file dialog when you double-click the script in Finder.
+1. Give your disc image to `visionos/Make-VisionOS-App.command` (see *Build from source*): double-click it in Finder and choose the image in the installer app it opens, or drop the file on its window; in Terminal, pass `--game /path/to/RMCP01.rvz`.
 2. The script extracts the disc to `Assets/DATA` and checks that it's a clean PAL `RMCP01` image. Other regions and modified images are refused.
 3. It translates the game's code, builds the app, and copies the extracted disc into the app on the headset (`Documents/WiiCompiled/DATA`).
 
@@ -37,7 +37,7 @@ There's no prebuilt app or TestFlight build for Apple Vision Pro: visionOS only 
 Start from a clone of this repository: `git clone https://github.com/iChris4/Wiicompiled_VR.git` checks out its default branch, `openxr-work`.
 
 1. Pair the headset. On the Vision Pro, open **Settings > General > Remote Devices**. On the Mac, open **Xcode > Window > Devices and Simulators**, pair the headset and enter the code it shows. Turn on **Developer Mode** when asked (**Settings > Privacy & Security > Developer Mode**) and restart the headset.
-2. Run the script: double-click `visionos/Make-VisionOS-App.command` in Finder, or in Terminal:
+2. Double-click `visionos/Make-VisionOS-App.command` in Finder. It builds and opens **WiiCompiled Vision Installer**, a Mac app that lists what is missing on your Mac, takes your disc image, and builds and installs the app with one button. Or run the script in Terminal, without the app:
 
    ```sh
    visionos/Make-VisionOS-App.command --game /path/to/RMCP01.rvz
@@ -46,7 +46,7 @@ Start from a clone of this repository: `git clone https://github.com/iChris4/Wii
    Add `--retro-rewind download` to include [Retro Rewind](https://wiki.tockdom.com/wiki/Retro_Rewind); then, on the headset, choose it with the game switch on the launcher's **Home** and press **Download Retro Rewind** (about 2 GB from Retro Rewind's server). If Xcode has several teams, the script asks which one signs the app (or pass `--team TEAMID`); `--device UDID` picks the headset. The app's bundle identifier is made from that team's ID; `--bundle-id com.yourname.wiicompiled` chooses another. The script checks the Mac, extracts the disc, translates the game, builds and signs the app, installs it, copies the disc and launches the app. The first build takes 30 to 60 minutes; later runs skip the finished steps. Keep the headset unlocked and awake while it installs and copies.
 3. The first time, trust your developer profile on the headset: **Settings > General > VPN & Device Management**, tap your Apple ID, then **Trust**. Open **WiiCompiled Vision** from the Home View; the launcher's **Home** shows **Play** once the disc is there.
 
-With a free Apple ID, run `visionos/Make-VisionOS-App.command --reinstall` every 7 days to sign the app again. To update, `git pull` and run the script again.
+With a free Apple ID, press **Sign again** in the installer (or run `visionos/Make-VisionOS-App.command --reinstall`) every 7 days. To update, `git pull` and run the script again.
 
 To run the steps by hand instead (translation, Dawn, then `visionos/Build-VisionOS.sh`), see *Building* in [docs/visionos-port.md](docs/visionos-port.md#building).
 

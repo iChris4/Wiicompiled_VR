@@ -136,6 +136,7 @@ set(MKW_VISIONOS_APP_SOURCES
     "${MKW_VISIONOS_APP_DIR}/LauncherView.swift"
     "${MKW_VISIONOS_APP_DIR}/LauncherTheme.swift"
     "${MKW_VISIONOS_APP_DIR}/HomeView.swift"
+    "${MKW_VISIONOS_APP_DIR}/WheelTrails.swift"
     "${MKW_VISIONOS_APP_DIR}/ImmersiveGameView.swift"
     "${MKW_VISIONOS_APP_DIR}/GameLibrary.swift"
     "${MKW_VISIONOS_APP_DIR}/GameWindowView.swift"

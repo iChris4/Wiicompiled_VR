@@ -31,6 +31,12 @@
 # sign). --bundle-id chooses another; CMake remembers it too.
 set -euo pipefail
 
+step() { printf 'MKWCBUILD:STEP:%s %s\n' "$1" "$2"; }
+headset_event() {
+    # For the installer app (see Make-VisionOS-App.command): the install is waiting for the headset.
+    if [[ "${MKW_BUILD_EVENTS:-0}" == 1 ]]; then local IFS=$'\t'; printf 'MKWCBUILD:HEADSET:%s\n' "$*"; fi
+}
+
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 retro_rewind="AUTO"
 retro_rewind_dir="${MKW_VISIONOS_RETRO_REWIND_DIR:-}"
@@ -89,7 +95,9 @@ if [[ -z "${dawn_package}" ]]; then
     # (bash 3.2 counts an empty array as unbound under set -u, hence the string.)
     dawn_flag=""
     if [[ ${simulator} -eq 1 ]]; then dawn_flag="--simulator"; fi
-    dawn_package="$("${repo_root}/visionos/Build-VisionOSDawn.sh" ${dawn_flag} --jobs "${jobs}" | tail -n 1)"
+    step build-dawn 'Building the graphics library (Dawn)'
+    # Its last line is the package; the rest, many minutes of compiling the first time, is shown.
+    dawn_package="$("${repo_root}/visionos/Build-VisionOSDawn.sh" ${dawn_flag} --jobs "${jobs}" | tee /dev/stderr | tail -n 1)"
 fi
 if [[ ! -f "${dawn_package}" ]]; then
     echo "ERROR: Dawn package not found: ${dawn_package}" >&2
@@ -99,6 +107,27 @@ case "${dawn_package}" in /*) ;; *) dawn_package="${PWD}/${dawn_package}" ;; esa
 # FetchContent unpacks a URL once; the package's digest makes a rebuilt one (a new Dawn patch)
 # replace the copy in the build folder.
 dawn_sha256="$(shasum -a 256 "${dawn_package}" | awk '{print $1}')"
+
+# CMake remembers full paths into the SDK it configured with (zlib, MetalFX, the compilers' own
+# search paths), and an Xcode update replaces that SDK's folder: generating the project then fails
+# on "non-existent path". Start over for another SDK, keeping what the app is made with. Losing the
+# bundle identifier in particular would install a second app, without the first one's saves, so
+# the cache is cut down to those values rather than removed (cmake --fresh): a run stopped before
+# CMake writes its new one still has them.
+cache="${build_dir}/CMakeCache.txt"
+if [[ -f "${cache}" ]]; then
+    sdk_path="$(xcrun --sdk "${sysroot}" --show-sdk-path)"
+    other_sdk=""
+    while IFS= read -r cached_sdk; do
+        [[ "${cached_sdk}" -ef "${sdk_path}" ]] || other_sdk="${cached_sdk}"
+    done < <(grep -oE '/[^]=;:[]*/XR[A-Za-z]+[0-9.]*\.sdk' "${cache}" | sort -u)
+    if [[ -n "${other_sdk}" ]]; then
+        step sdk-changed "Setting the project up again: the visionOS SDK changed (${other_sdk##*/} to ${sdk_path##*/})"
+        grep -E '^MKW_VISIONOS_[A-Z_]+:[A-Z]+=' "${cache}" > "${cache}.kept" || true
+        rm -rf "${build_dir:?}/CMakeFiles"
+        mv "${cache}.kept" "${cache}"
+    fi
+fi
 
 cmake_args=(
     -S "${repo_root}/visionos" -B "${build_dir}" -G Xcode
@@ -114,6 +143,7 @@ cmake_args=(
 )
 if [[ -n "${team}" ]]; then cmake_args+=("-DMKW_VISIONOS_TEAM=${team}"); fi
 if [[ -n "${bundle_id}" ]]; then cmake_args+=("-DMKW_VISIONOS_BUNDLE_ID=${bundle_id}"); fi
+step configure-app 'Preparing the Xcode project'
 cmake "${cmake_args[@]}"
 
 if [[ ${open_project} -eq 1 ]]; then
@@ -121,6 +151,7 @@ if [[ ${open_project} -eq 1 ]]; then
     exit 0
 fi
 
+step compile-app 'Compiling and signing the app'
 # -allowProvisioningUpdates lets automatic signing register the headset and refresh the profile.
 cmake --build "${build_dir}" --config Release --target WiiCompiledVision --parallel "${jobs}" -- \
     -allowProvisioningUpdates
@@ -131,6 +162,7 @@ fi
 echo "App: ${app}"
 
 if [[ ${install} -eq 1 ]]; then
+    step install-app 'Installing the app'
     if [[ ${simulator} -eq 1 ]]; then
         xcrun simctl install booted "${app}"
         echo "Installed on the booted visionOS simulator"
@@ -167,8 +199,10 @@ if [[ ${install} -eq 1 ]]; then
             else
                 echo "    Still waiting for the headset (attempt ${attempt} of ${attempts})..." >&2
             fi
+            headset_event waiting "${attempt}" "${attempts}"
             attempt=$((attempt + 1)); sleep 5
         done
+        if [[ ${attempt} -gt 1 ]]; then headset_event reached; fi
         cat "${install_log}"
         rm -f "${install_log}"
         echo "Installed on ${device}"

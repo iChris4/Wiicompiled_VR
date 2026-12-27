@@ -5,6 +5,9 @@ import SwiftUI
 /// The launcher's colours: Wheel Wizard's palette (Views/Styles/Resources/Constants.axaml), as the
 /// Quest launcher has it (android/app/src/main/res/values/colors.xml), so the PC, Quest and
 /// Vision Pro launchers read as one product.
+///
+/// The Mac app that builds the headset's (visionos/Installer) compiles this file and
+/// WheelTrails.swift too, so nothing here may depend on the rest of the launcher.
 enum Palette {
     static let neutral50 = Color(hex: 0xF6F7F9)
     static let neutral100 = Color(hex: 0xEDEDF1)
@@ -48,22 +51,69 @@ extension Color {
     static let wheelWizard = Palette.primary400
 }
 
+// MARK: Sizes
+
+/// The launcher's text and control sizes: Wheel Wizard's own on the Mac, where a pointer picks
+/// controls, and larger ones on the headset, where the eyes do.
+enum LauncherMetrics {
+#if os(macOS)
+    static let pageTitle: CGFloat = 23
+    static let sectionLabel: CGFloat = 14
+    static let headerHeight: CGFloat = 58
+    static let button: CGFloat = 14
+    static let buttonHeight: CGFloat = 36
+    static let buttonPadding: CGFloat = 16
+    static let stateBox: CGFloat = 12
+    static let stateBoxHeight: CGFloat = 24
+    static let banner: CGFloat = 13
+#else
+    static let pageTitle: CGFloat = 28
+    static let sectionLabel: CGFloat = 15
+    static let headerHeight: CGFloat = 64
+    static let button: CGFloat = 17
+    static let buttonHeight: CGFloat = 44
+    static let buttonPadding: CGFloat = 18
+    static let stateBox: CGFloat = 14
+    static let stateBoxHeight: CGFloat = 28
+    static let banner: CGFloat = 15
+#endif
+}
+
 // MARK: Hover
 
 extension View {
     /// The colour the Quest and the PC turn a control while the pointer is over it. visionOS never
     /// tells an app where the eyes are, so the system draws it: a layer of that colour behind the
     /// control that a custom hover effect shows only while the control is looked at. The group
-    /// makes looking anywhere on the control show it.
+    /// makes looking anywhere on the control show it. On the Mac the pointer shows it.
     func hoverFill<S: Shape>(_ color: Color, in shape: S) -> some View {
+#if os(visionOS)
         background {
             shape.fill(color)
                 .hoverEffect { effect, isActive, _ in effect.opacity(isActive ? 1 : 0) }
         }
         .contentShape(.hoverEffect, shape)
         .hoverEffectGroup()
+#else
+        modifier(PointerHoverFill(color: color, shape: shape))
+#endif
     }
 }
+
+#if !os(visionOS)
+private struct PointerHoverFill<S: Shape>: ViewModifier {
+    let color: Color
+    let shape: S
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background { shape.fill(color).opacity(hovering ? 1 : 0) }
+            .contentShape(shape)
+            .onHover { hovering = $0 }
+    }
+}
+#endif
 
 /// A button that draws only its label, dimmed while pressed: the look is the label's own, with
 /// its hover colour from hoverFill.
@@ -83,7 +133,7 @@ struct LauncherButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, danger, warning }
 
     var kind: Kind = .secondary
-    var height: CGFloat = 44
+    var height: CGFloat = LauncherMetrics.buttonHeight
     var minWidth: CGFloat = 0
     /// A square button holding only an icon (WheelWizard's icon-only buttons).
     var iconOnly = false
@@ -102,10 +152,10 @@ struct LauncherButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: LauncherMetrics.button, weight: .medium))
                 .lineLimit(1)
                 .labelStyle(.titleAndIcon)
-                .padding(.horizontal, style.iconOnly ? 0 : 18)
+                .padding(.horizontal, style.iconOnly ? 0 : LauncherMetrics.buttonPadding)
                 .frame(minWidth: style.iconOnly ? style.height : style.minWidth, minHeight: style.height)
                 .foregroundStyle(foreground)
                 .hoverFill(isEnabled ? hover : .clear, in: shape)
@@ -170,16 +220,16 @@ extension ButtonStyle where Self == LauncherButtonStyle {
 extension Text {
     /// Launcher.PageTitle.
     func pageTitle() -> some View {
-        font(.system(size: 28, weight: .medium)).foregroundStyle(Palette.neutral300)
+        font(.system(size: LauncherMetrics.pageTitle, weight: .medium)).foregroundStyle(Palette.neutral300)
     }
 
     /// Launcher.SectionLabel: the sidebar's General and the headings above settings.
     func sectionLabel() -> some View {
-        font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.neutral300)
+        font(.system(size: LauncherMetrics.sectionLabel, weight: .medium)).foregroundStyle(Palette.neutral300)
     }
 }
 
-/// The top of every page but Settings: its title on the bottom line of a 64-point band, with
+/// The top of every page but Settings: its title on the bottom line of a tall band, with
 /// whatever the page puts beside it, over a divider.
 struct PageHeader<Trailing: View>: View {
     let title: String
@@ -197,7 +247,7 @@ struct PageHeader<Trailing: View>: View {
                 Spacer(minLength: 12)
                 trailing()
             }
-            .frame(minHeight: 64, alignment: .bottom)
+            .frame(minHeight: LauncherMetrics.headerHeight, alignment: .bottom)
             .padding(.bottom, 10)
             Rectangle().fill(Palette.neutral700).frame(height: 1)
         }
@@ -222,9 +272,9 @@ struct StateBox: View {
             }
             Text(text).foregroundStyle(Palette.neutral100)
         }
-        .font(.system(size: 14).monospacedDigit())
+        .font(.system(size: LauncherMetrics.stateBox).monospacedDigit())
         .padding(.horizontal, 9)
-        .frame(height: 28)
+        .frame(height: LauncherMetrics.stateBoxHeight)
         .background(Palette.neutral900, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
@@ -265,7 +315,7 @@ struct Banner: View, Equatable {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(.system(size: 15))
+        .font(.system(size: LauncherMetrics.banner))
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(kind == .info ? Palette.neutral900 : Palette.neutral800,

@@ -5,10 +5,14 @@
 #                                      [--team TEAMID] [--bundle-id ID] [--device UDID]
 #                                      [--jobs N] [--no-install] [--no-disc-copy]
 #                                      [--reinstall] [--retranslate] [--offline]
+#   visionos/Make-VisionOS-App.command --check      what this Mac has and what is missing
+#   visionos/Make-VisionOS-App.command --terminal   ask for the disc and the game here
 #
-# Double-clicked in Finder (no arguments) it asks for the disc image and whether to
-# include Retro Rewind, then runs every step below in a Terminal window. The
-# tutorial is docs/visionos-getting-started.md.
+# Double-clicked in Finder (no arguments) it opens WiiCompiled Vision Installer, the Mac
+# app in visionos/Installer that runs this script behind a window; --terminal, or a Mac
+# that cannot build that app yet, asks for the disc image and whether to include Retro
+# Rewind here instead, then runs every step below in this Terminal window. The tutorial is
+# docs/visionos-getting-started.md.
 #
 # The app's bundle identifier is made from the signing team's id,
 # org.wiicompiled.vision.<team id>: org.wiicompiled.vision itself is registered to the
@@ -31,6 +35,10 @@
 # comes from Retro Rewind's server. Everything lands under the repository:
 # Assets/ (the extracted disc), generated/ (the translation), build-visionos/
 # (the app), .scratch/ (tools, Dawn, the Retro Rewind pack).
+#
+# With MKW_BUILD_EVENTS=1 in the environment, every step, note and failure is also printed as
+# a "MKWCBUILD:<KIND>:<fields separated by tabs>" line, which is what the installer app reads
+# (visionos/Installer/Sources/ScriptOutput.swift lists the kinds).
 set -euo pipefail
 
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -47,8 +55,15 @@ copy_disc=1
 reinstall=0
 retranslate=0
 offline=0
+check=0
 interactive=0
-[[ $# -eq 0 ]] && interactive=1
+
+if [[ $# -eq 0 ]]; then
+    # Double-clicked: the installer app takes over, and this window has nothing more to do.
+    if "${repo_root}/visionos/Installer/Build-Installer.sh" --open; then exit 0; fi
+    printf '\nThe installer app could not be opened; continuing in this window.\n'
+    interactive=1
+fi
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -63,20 +78,29 @@ while [[ $# -gt 0 ]]; do
         --reinstall) reinstall=1; shift ;;
         --retranslate) retranslate=1; shift ;;
         --offline) offline=1; shift ;;
-        -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+        --check) check=1; shift ;;
+        --terminal) interactive=1; shift ;;
+        -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 bold=$'\033[1m'; dim=$'\033[2m'; red=$'\033[31m'; green=$'\033[32m'; reset=$'\033[0m'
 [[ -t 1 ]] || { bold=""; dim=""; red=""; green=""; reset=""; }
-step() { printf '\n%s==> %s%s\n' "${bold}" "$*" "${reset}"; }
-note() { printf '%s    %s%s\n' "${dim}" "$*" "${reset}"; }
-done_msg() { printf '%s    %s%s\n' "${green}" "$*" "${reset}"; }
+event() {
+    # event KIND field...: one line for the installer app, nothing in a Terminal.
+    [[ "${MKW_BUILD_EVENTS:-0}" == 1 ]] || return 0
+    local kind="$1" IFS=$'\t'; shift
+    printf 'MKWCBUILD:%s:%s\n' "${kind}" "$*"
+}
+step() { printf '\n%s==> Step %s/7  %s%s\n' "${bold}" "$1" "$2" "${reset}"; event STAGE "$1" "$2"; }
+note() { printf '%s    %s%s\n' "${dim}" "$*" "${reset}"; event NOTE "$*"; }
+done_msg() { printf '%s    %s%s\n' "${green}" "$*" "${reset}"; event DONE "$*"; }
 fail() {
     printf '\n%sSTOPPED:%s %s\n' "${red}" "${reset}" "$1" >&2
+    event FAILED "$1"
     shift
-    for line in "$@"; do printf '  %s\n' "${line}" >&2; done
+    for line in "$@"; do printf '  %s\n' "${line}" >&2; event HINT "${line}"; done
     if [[ ${interactive} -eq 1 ]]; then printf '\nPress Return to close this window.'; read -r; fi
     exit 1
 }
@@ -195,6 +219,7 @@ copy_disc_with_progress() {
         printf '\r    [%s] %3d%%  %s of %s  %s/s  %-16s' "${bar}" "${percent}" \
             "$(human_bytes "${done_bytes}")" "$(human_bytes "${total}")" "$(human_bytes "${rate}")" "${eta}"
         [[ -t 1 ]] || printf '\n'
+        event PROGRESS "${done_bytes}" "${total}" "${rate}"
     }
     flush_batch() {
         [[ ${#sources[@]} -gt 0 ]] || return 0
@@ -217,8 +242,10 @@ copy_disc_with_progress() {
             else
                 note "Still waiting for the headset (attempt ${attempt} of 24)..."
             fi
+            event HEADSET waiting "${attempt}" 24
             attempt=$((attempt + 1)); sleep 5
         done
+        if [[ ${attempt} -gt 1 ]]; then event HEADSET reached; fi
         done_bytes=$(( done_bytes + batch_bytes ))
         draw_bar
         sources=(); batch_bytes=0
@@ -241,6 +268,142 @@ copy_disc_with_progress() {
 human_bytes() {
     awk -v b="$1" 'BEGIN { if (b >= 1e9) printf "%.2f GB", b / 1e9; else if (b >= 1e6) printf "%.0f MB", b / 1e6; else printf "%.0f KB", b / 1e3 }'
 }
+# ---------------------------------------------------------------------------
+# What this Mac has: used by step 1, which stops at the first thing missing, and by --check,
+# which reports all of them.
+# ---------------------------------------------------------------------------
+find_xcode() {
+    # Xcode proper, not just the Command Line Tools: the visionOS SDK and signing live in it.
+    # Sets xcode_dir; returns 1 without one.
+    local selected candidate
+    xcode_dir="${DEVELOPER_DIR:-}"
+    if [[ -z "${xcode_dir}" || ! -d "${xcode_dir}/Platforms/XROS.platform" ]]; then
+        selected="$(xcode-select -p 2>/dev/null || true)"
+        if [[ -d "${selected}/Platforms" ]]; then xcode_dir="${selected}"; fi
+    fi
+    if [[ -z "${xcode_dir}" || ! -d "${xcode_dir}/Platforms" ]]; then
+        for candidate in /Applications/Xcode.app /Applications/Xcode-beta.app; do
+            if [[ -d "${candidate}/Contents/Developer/Platforms" ]]; then xcode_dir="${candidate}/Contents/Developer"; break; fi
+        done
+    fi
+    [[ -n "${xcode_dir}" && -d "${xcode_dir}/Platforms" ]]
+}
+xcode_version() { xcodebuild -version 2>/dev/null | head -n 1 || echo 'version unknown'; }
+visionos_sdk() { xcodebuild -showsdks 2>/dev/null | awk '/-sdk xros/ && !found { found = 1; print $NF }' || true; }
+missing_tools() {
+    local tool
+    for tool in cmake ninja dotnet; do command -v "${tool}" >/dev/null 2>&1 || printf '%s\n' "${tool}"; done
+}
+dotnet_sdk_ready() {
+    dotnet --list-sdks 2>/dev/null | awk '{ split($1, v, "."); if (v[1] + 0 >= 8) found = 1 } END { exit found ? 0 : 1 }'
+}
+tool_versions() {
+    printf 'cmake %s, ninja %s, .NET SDK %s' "$(cmake --version | head -n 1 | awk '{print $3}')" "$(ninja --version)" "$(dotnet --version)"
+}
+signing_teams() {
+    # The ids of the teams that can sign, one per line: those of the development certificates
+    # that are still valid (an expired personal team's certificate lingers in the keychain; the
+    # certificate's OU is the team id), or without any, the ones Xcode's account cache knows,
+    # for which the build (-allowProvisioningUpdates) creates the certificate.
+    local valid_hashes teams
+    # (On one line: macOS's awk refuses a newline in a -v value.)
+    valid_hashes="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ { printf "%s ", $2 }')"
+    teams="$(security find-certificate -a -c "Apple Development" -Z -p 2>/dev/null \
+        | awk -v valid="${valid_hashes}" '
+            BEGIN { n = split(valid, list, /[[:space:]]+/); for (i = 1; i <= n; i++) if (list[i] != "") ok[list[i]] = 1 }
+            /^SHA-1 hash:/ { hash = $3; cert = ""; next }
+            /BEGIN CERT/ { cert = "" }
+            { cert = cert $0 "\n" }
+            /END CERT/ && (hash in ok) { print cert | "openssl x509 -noout -subject 2>/dev/null"; close("openssl x509 -noout -subject 2>/dev/null") }' \
+        | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | sort -u)"
+    if [[ -z "${teams}" ]]; then teams="$(xcode_teams | cut -f 1 | sort -u)"; fi
+    printf '%s\n' "${teams}" | sed '/^$/d'
+}
+paired_headsets() {
+    # The physical Apple Vision Pros Xcode knows (the list holds simulators too), one
+    # "UDID<tab>name<tab>state" per line. Columns are padded with at least three spaces, and an
+    # empty Hostname leaves none, so the state is found from the identifier before it.
+    xcrun devicectl list devices --hide-headers 2>/dev/null \
+        | awk -F '   +' -v OFS='\t' 'tolower($0) ~ /vision/ && $0 ~ /physical/ {
+            for (i = 1; i <= NF; i++) { split($i, word, " "); if (word[1] ~ /^[0-9A-Fa-f-]+$/ && length(word[1]) >= 25) { print word[1], $1, $(i + 1); break } } }' \
+        || true
+}
+check_mac() {
+    # --check: one line for each thing the build needs, and what is already made. Returns 1
+    # while something required is missing.
+    local missing=0 tools teams headsets free sdk id name state app bundle signature expires signer profile pack
+    report() {
+        # report id ok|warn|missing title detail
+        local mark="${green}ok     "
+        if [[ "$2" == warn ]]; then mark="${bold}note   "; fi
+        if [[ "$2" == missing ]]; then mark="${red}missing"; missing=1; fi
+        printf '  %s%s %s: %s\n' "${mark}" "${reset}" "$3" "$4"
+        event CHECK "$1" "$2" "$3" "$4"
+    }
+    free="$(df -g "${repo_root}" | awk 'NR == 2 { print $4 }')"
+    app="${repo_root}/build-visionos/Release-xros/WiiCompiledVision.app"
+    if [[ "$(uname -m)" != arm64 ]]; then report mac missing "Mac" "An Apple Silicon Mac (M1 or later) is required"
+    elif [[ "${free}" -lt 15 && ! -d "${app}" ]]; then report mac warn "Mac" "Only ${free} GB free; the first build needs about 15 GB"
+    else report mac ok "Mac" "Apple Silicon, ${free} GB free"; fi
+
+    if find_xcode; then
+        export DEVELOPER_DIR="${xcode_dir}"
+        if xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then report xcode ok "Xcode" "$(xcode_version)"
+        else report xcode missing "Xcode" "Open Xcode once to accept its licence and finish installing"; fi
+        sdk="$(visionos_sdk)"
+        if [[ -n "${sdk}" ]]; then report visionos ok "visionOS platform" "visionOS ${sdk#xros} SDK"
+        else report visionos missing "visionOS platform" "Not installed in Xcode (Settings > Components)"; fi
+    else
+        report xcode missing "Xcode" "Install Xcode from the Mac App Store; the Command Line Tools are not enough"
+        report visionos missing "visionOS platform" "Comes with Xcode"
+    fi
+
+    tools="$(missing_tools | tr '\n' ' ')"; tools="${tools% }"
+    if [[ -z "${tools}" ]] && ! dotnet_sdk_ready; then tools="dotnet"; fi
+    if [[ -z "${tools}" ]]; then report tools ok "Build tools" "$(tool_versions)"
+    else event TOOLS "${tools}"; report tools missing "Build tools" "Missing: ${tools}"; fi
+
+    teams="$(signing_teams)"
+    while IFS= read -r id; do
+        [[ -n "${id}" ]] || continue
+        event TEAM "${id}" "$(xcode_teams | awk -F '\t' -v id="${id}" '$1 == id { print $2; exit }')"
+    done <<< "${teams}"
+    case "$(printf '%s\n' "${teams}" | sed '/^$/d' | wc -l | tr -d ' ')" in
+        0) report team missing "Signing team" "Sign in to Xcode with your Apple ID (Settings > Accounts); a free account is fine" ;;
+        1) report team ok "Signing team" "${teams}" ;;
+        *) report team warn "Signing team" "Several can sign: $(printf '%s ' ${teams})" ;;
+    esac
+
+    headsets=""
+    if [[ -n "${xcode_dir}" ]]; then headsets="$(paired_headsets)"; fi
+    if [[ -z "${headsets}" ]]; then
+        report headset missing "Apple Vision Pro" "None paired with this Mac"
+    else
+        while IFS=$'\t' read -r id name state; do event DEVICE "${id}" "${name}" "${state}"; done <<< "${headsets}"
+        IFS=$'\t' read -r id name state <<< "${headsets}"
+        report headset ok "Apple Vision Pro" "${name}, ${state}"
+    fi
+
+    # What earlier runs left.
+    if [[ -f Assets/main.dol && -f Assets/DATA/sys/fst.bin ]]; then event DISC; printf '  Disc extracted: Assets/DATA\n'; fi
+    pack="${repo_root}/.scratch/retro-rewind/RetroRewind6"
+    if [[ -f "${pack}/Binaries/Code.pul" && -f "${pack}/version.txt" ]]; then
+        pack="$(tr -d '[:space:]' < "${pack}/version.txt")"
+        event PACK "${pack}"; printf '  Retro Rewind pack: %s\n' "${pack}"
+    fi
+    if [[ -f generated/.visionos-translation && -f generated/build_shards/shards.cmake ]]; then
+        profile="$(sed -n 's/^profile=\([a-z]*\).*/\1/p' generated/.visionos-translation)"
+        event TRANSLATION "${profile}"; printf '  Translated: %s\n' "${profile}"
+    fi
+    if [[ -d "${app}" ]]; then
+        bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${app}/Info.plist" 2>/dev/null || true)"
+        signature="$(security cms -D -i "${app}/embedded.mobileprovision" 2>/dev/null || true)"
+        expires="$(plutil -extract ExpirationDate raw -o - - <<< "${signature}" 2>/dev/null || true)"
+        signer="$(plutil -extract TeamIdentifier.0 raw -o - - <<< "${signature}" 2>/dev/null || true)"
+        event APP "${bundle}" "${expires}" "${signer}"; printf '  App built: %s, signed until %s\n' "${bundle}" "${expires:-unknown}"
+    fi
+    return ${missing}
+}
 ask_yes() {
     # "$1" question; yes when not on a terminal would be presumptuous, so only asks when it can.
     [[ -t 0 ]] || return 1
@@ -248,8 +411,13 @@ ask_yes() {
     [[ "${answer}" == y || "${answer}" == Y ]]
 }
 
+if [[ ${check} -eq 1 ]]; then
+    printf '%sThis Mac%s\n' "${bold}" "${reset}"
+    if check_mac; then exit 0; else exit 1; fi
+fi
+
 # ---------------------------------------------------------------------------
-# Interactive choices (double-clicked from Finder)
+# Interactive choices (--terminal, or double-clicked without the installer app)
 # ---------------------------------------------------------------------------
 if [[ ${interactive} -eq 1 && ${reinstall} -eq 0 ]]; then
     if [[ ! -f Assets/main.dol ]]; then
@@ -266,31 +434,20 @@ fi
 # ---------------------------------------------------------------------------
 # 1. This Mac
 # ---------------------------------------------------------------------------
-step "Step 1/7  Checking this Mac"
+step 1 "Checking this Mac"
 [[ "$(uname -s)" == Darwin ]] || fail "This script is for macOS."
 [[ "$(uname -m)" == arm64 ]] || fail "An Apple Silicon Mac (M1 or later) is required; the visionOS toolchain is arm64 only."
 
-# Xcode proper, not just the Command Line Tools: the visionOS SDK and signing live in it.
-xcode_dir="${DEVELOPER_DIR:-}"
-if [[ -z "${xcode_dir}" || ! -d "${xcode_dir}/Platforms/XROS.platform" ]]; then
-    selected="$(xcode-select -p 2>/dev/null || true)"
-    if [[ -d "${selected}/Platforms" ]]; then xcode_dir="${selected}"; fi
-fi
-if [[ -z "${xcode_dir}" || ! -d "${xcode_dir}/Platforms" ]]; then
-    for candidate in /Applications/Xcode.app /Applications/Xcode-beta.app; do
-        if [[ -d "${candidate}/Contents/Developer/Platforms" ]]; then xcode_dir="${candidate}/Contents/Developer"; break; fi
-    done
-fi
-[[ -n "${xcode_dir}" && -d "${xcode_dir}/Platforms" ]] || fail "Xcode is not installed." \
+find_xcode || fail "Xcode is not installed." \
     "Install Xcode from the Mac App Store (https://apps.apple.com/app/xcode/id497799835), open it once," \
     "and run this script again. The Command Line Tools alone do not carry the visionOS SDK."
 export DEVELOPER_DIR="${xcode_dir}"
-note "Xcode: ${DEVELOPER_DIR} ($(xcodebuild -version 2>/dev/null | head -n 1 || echo 'version unknown'))"
+note "Xcode: ${DEVELOPER_DIR} ($(xcode_version))"
 if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
     fail "Xcode has not finished its first-launch setup (licence and components)." \
         "Open Xcode once and accept the licence, or run:  sudo xcodebuild -runFirstLaunch"
 fi
-if ! xcodebuild -showsdks 2>/dev/null | grep -q -- '-sdk xros'; then
+if [[ -z "$(visionos_sdk)" ]]; then
     note "The visionOS platform is not installed in Xcode (Xcode > Settings > Components, or: xcodebuild -downloadPlatform visionOS)."
     if ask_yes "Download it now (several GB)?"; then
         xcodebuild -downloadPlatform visionOS || fail "The visionOS platform download failed."
@@ -298,23 +455,22 @@ if ! xcodebuild -showsdks 2>/dev/null | grep -q -- '-sdk xros'; then
         fail "The visionOS platform is required." "Install it in Xcode > Settings > Components (visionOS), then run this script again."
     fi
 fi
-note "visionOS SDK: $(xcodebuild -showsdks 2>/dev/null | awk '/-sdk xros/ {print $NF}' | head -n 1)"
+note "visionOS SDK: $(visionos_sdk)"
 
 # Homebrew tools for the translation.
-missing=()
-for tool in cmake ninja dotnet; do command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}"); done
-if [[ ${#missing[@]} -gt 0 ]]; then
+missing="$(missing_tools | tr '\n' ' ')"
+if [[ -n "${missing}" ]]; then
     hint="brew install cmake ninja"
-    [[ " ${missing[*]} " == *" dotnet "* ]] && hint="${hint} && brew install --cask dotnet-sdk"
-    fail "Missing tools: ${missing[*]}." \
+    [[ " ${missing}" == *" dotnet "* ]] && hint="${hint} && brew install --cask dotnet-sdk"
+    fail "Missing tools: ${missing% }." \
         "Install Homebrew (https://brew.sh) if needed, then:  ${hint}" \
         "and run this script again."
 fi
-if ! dotnet --list-sdks 2>/dev/null | awk '{ split($1, v, "."); if (v[1] + 0 >= 8) found = 1 } END { exit found ? 0 : 1 }'; then
+if ! dotnet_sdk_ready; then
     fail ".NET SDK 8 or newer is required for the translator (found: $(dotnet --version 2>/dev/null || echo none))." \
         "brew install --cask dotnet-sdk"
 fi
-note "cmake $(cmake --version | head -n 1 | awk '{print $3}'), ninja $(ninja --version), .NET SDK $(dotnet --version)"
+note "$(tool_versions)"
 
 # nodtool extracts the disc (open source, no game data); fetched once.
 nodtool="${repo_root}/.scratch/tools/nodtool"
@@ -331,22 +487,7 @@ fi
 # The signing team: an Apple ID added in Xcode > Settings > Accounts. A free account's
 # personal team is enough for a headset paired with this Mac.
 if [[ -z "${team}" ]]; then
-    # The teams of the development certificates that are still valid (an expired personal
-    # team's certificate lingers in the keychain): the certificate's OU is the team id.
-    valid_hashes="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ {print $2}')"
-    teams="$(security find-certificate -a -c "Apple Development" -Z -p 2>/dev/null \
-        | awk -v valid="${valid_hashes}" '
-            BEGIN { n = split(valid, list, /[[:space:]]+/); for (i = 1; i <= n; i++) if (list[i] != "") ok[list[i]] = 1 }
-            /^SHA-1 hash:/ { hash = $3; cert = ""; next }
-            /BEGIN CERT/ { cert = "" }
-            { cert = cert $0 "\n" }
-            /END CERT/ && (hash in ok) { print cert | "openssl x509 -noout -subject 2>/dev/null"; close("openssl x509 -noout -subject 2>/dev/null") }' \
-        | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | sort -u)"
-    if [[ -z "${teams}" ]]; then
-        # No certificate yet: Xcode's account cache still knows the team, and the build
-        # (-allowProvisioningUpdates) creates the certificate.
-        teams="$(xcode_teams | cut -f 1 | sort -u)"
-    fi
+    teams="$(signing_teams)"
     count="$(printf '%s\n' "${teams}" | sed '/^$/d' | wc -l | tr -d ' ')"
     if [[ "${count}" == "1" ]]; then
         team="$(printf '%s\n' "${teams}" | sed '/^$/d')"
@@ -366,8 +507,7 @@ note "Signing team: ${team}"
 # The headset: paired with this Mac in Xcode > Window > Devices and Simulators.
 if [[ ${install} -eq 1 ]]; then
     if [[ -z "${device}" ]]; then
-        device="$(xcrun devicectl list devices --hide-headers 2>/dev/null \
-            | awk 'tolower($0) ~ /vision/ && $0 ~ /physical/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9A-Fa-f-]{25,}$/) { print $i; exit } }')"
+        device="$(paired_headsets | head -n 1 | cut -f 1)"
     fi
     [[ -n "${device}" ]] || fail "No paired Apple Vision Pro." \
         "On the headset: Settings > General > Remote Devices, then in Xcode: Window > Devices and Simulators," \
@@ -380,7 +520,7 @@ fi
 # 2. The disc
 # ---------------------------------------------------------------------------
 if [[ ${reinstall} -eq 0 ]]; then
-    step "Step 2/7  Extracting the disc"
+    step 2 "Extracting the disc"
     if [[ -n "${game}" ]]; then
         [[ -f "${game}" ]] || fail "Disc image not found: ${game}"
         "${repo_root}/Launcher/macos/extract-disc.command" --game "${game}" --assets-dir "${repo_root}/Assets" --nodtool "${nodtool}" \
@@ -408,7 +548,7 @@ if [[ ${reinstall} -eq 1 && -z "${retro_rewind}" && -f "${repo_root}/.scratch/re
     retro_rewind="${repo_root}/.scratch/retro-rewind/RetroRewind6"   # keep what the last build had
 fi
 if [[ -n "${retro_rewind}" ]]; then
-    step "Step 3/7  Retro Rewind"
+    step 3 "Retro Rewind"
     if [[ "${retro_rewind}" == "download" ]]; then
         retro_dir="${repo_root}/.scratch/retro-rewind/RetroRewind6"
         if [[ -f "${retro_dir}/Binaries/Code.pul" && -f "${retro_dir}/version.txt" && ${retranslate} -eq 0 ]]; then
@@ -458,7 +598,7 @@ fi
 # 4. Translation
 # ---------------------------------------------------------------------------
 if [[ ${reinstall} -eq 0 ]]; then
-    step "Step 4/7  Translating the game"
+    step 4 "Translating the game"
     profile="base"; [[ -n "${retro_dir}" ]] && profile="both"
     stamp="${repo_root}/generated/.visionos-translation"
     wanted="profile=${profile} disc=$(shasum -a 256 Assets/main.dol | cut -c1-16)"
@@ -482,7 +622,7 @@ fi
 # ---------------------------------------------------------------------------
 # 5. The app
 # ---------------------------------------------------------------------------
-step "Step 5/7  Building and signing the app"
+step 5 "Building and signing the app"
 [[ -f generated/build_shards/shards.cmake ]] || fail "No translation found; run without --reinstall first."
 build_args=(--team "${team}" --jobs "${jobs}")
 if [[ -n "${bundle_id}" ]]; then build_args+=(--bundle-id "${bundle_id}"); fi
@@ -495,7 +635,7 @@ note "The first build compiles Dawn and the runtime as well: 30 to 60 minutes. L
     "Installation problems: unlock the headset, keep it awake, and check it is still paired in Xcode > Window > Devices and Simulators."
 app="build-visionos/Release-xros/WiiCompiledVision.app"
 if [[ ${install} -eq 1 ]]; then done_msg "App built and installed"; else done_msg "App built"; fi
-[[ ${install} -eq 1 ]] || { printf '\nDone (not installed). App: %s\n' "${app}"; exit 0; }
+[[ ${install} -eq 1 ]] || { printf '\nDone (not installed). App: %s\n' "${app}"; event FINISHED; exit 0; }
 
 # ---------------------------------------------------------------------------
 # 6. The disc onto the headset
@@ -505,7 +645,7 @@ if [[ ${install} -eq 1 ]]; then done_msg "App built and installed"; else done_ms
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${app}/Info.plist" 2>/dev/null)" \
     || fail "No bundle identifier in ${app}/Info.plist." "Run the script again; the build should have made the app there."
 if [[ ${copy_disc} -eq 1 && ${reinstall} -eq 0 ]]; then
-    step "Step 6/7  Copying the disc into the app on the headset"
+    step 6 "Copying the disc into the app on the headset"
     listing() {
         xcrun devicectl device info files --device "${device}" --domain-type appDataContainer --domain-identifier "${bundle}" \
             --subdirectory "$1" 2>/dev/null
@@ -523,8 +663,10 @@ if [[ ${copy_disc} -eq 1 && ${reinstall} -eq 0 ]]; then
         else
             note "Still waiting for the headset (attempt ${attempt} of 24)..."
         fi
+        event HEADSET waiting "${attempt}" 24
         attempt=$((attempt + 1)); sleep 5
     done
+    if [[ ${attempt} -gt 1 ]]; then event HEADSET reached; fi
     local_files="$(find -L "${repo_root}/Assets/DATA" -type f | wc -l | tr -d ' ')"
     remote_files() { listing Documents/WiiCompiled/DATA | grep 'Readable' | grep -vc 'Directory' || true; }
     if [[ "$(remote_files)" -ge "${local_files}" ]] && listing Documents/WiiCompiled/DATA/sys | grep -q 'fst.bin'; then
@@ -538,19 +680,21 @@ if [[ ${copy_disc} -eq 1 && ${reinstall} -eq 0 ]]; then
         done_msg "Disc copied"
     fi
 else
-    step "Step 6/7  Copying the disc (skipped)"
+    step 6 "Copying the disc (skipped)"
+    event SKIPPED 6
 fi
 
 # ---------------------------------------------------------------------------
 # 7. Launch
 # ---------------------------------------------------------------------------
-step "Step 7/7  Launching WiiCompiled Vision on the headset"
+step 7 "Launching WiiCompiled Vision on the headset"
 if with_timeout 30 xcrun devicectl device process launch --terminate-existing --device "${device}" "${bundle}" >/dev/null 2>&1; then
     done_msg "Launched"
 else
     note "Could not launch it from here (is the headset unlocked?); open WiiCompiled Vision from the Home View."
 fi
 
+event FINISHED
 cat <<EOF
 
 ${bold}All set.${reset} Put the headset on.
